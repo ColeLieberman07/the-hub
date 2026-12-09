@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "the hub: context for ChatGPT and Claude",
+  "short_name": "the hub",
+  "version": "1.0.0",
+  "description": "Adds a compact briefing from your hub (preferences, what you've already seen, open work) to messages you send on chatgpt.com and claude.ai.",
+  "minimum_chrome_version": "116",
+  "permissions": ["storage", "alarms"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "content_scripts": [
+    {
+      "matches": ["https://chatgpt.com/*", "https://claude.ai/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "the hub",
+    "default_popup": "popup.html",
+    "default_icon": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" }
+  },
+  "options_page": "options.html",
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" }
+}

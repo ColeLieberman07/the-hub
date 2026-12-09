@@ -1,0 +1,17 @@
+:root { color-scheme: light dark; font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+body { margin: 0; }
+.popup { width: 260px; padding: 12px 14px; display: grid; gap: 10px; }
+.popup header { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.options { max-width: 520px; margin: 32px auto; padding: 0 16px; }
+.options h1 { font-size: 18px; margin: 0 0 4px; }
+form { display: grid; gap: 14px; margin-top: 18px; }
+label { display: grid; gap: 4px; font-weight: 500; }
+input[type="url"], input[type="password"] { font: inherit; padding: 7px 9px; border: 1px solid #8884; border-radius: 7px; background: transparent; color: inherit; }
+.toggle { display: flex; gap: 8px; align-items: center; font-weight: 400; }
+button { font: inherit; padding: 7px 14px; border-radius: 7px; border: 0; background: #5b5bd6; color: #fff; cursor: pointer; }
+.row { display: flex; gap: 12px; align-items: center; }
+.muted { color: #8e8e99; margin: 0; }
+.ok { color: #16a34a; margin: 0; }
+.warn { color: #d97706; margin: 0; }
+a { color: #5b5bd6; }
+code { font-size: 12px; }

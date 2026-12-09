@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<link rel="stylesheet" href="ui.css" />
+<title>the hub: options</title>
+</head>
+<body class="options">
+  <h1>the hub</h1>
+  <p class="muted">Stored in this browser only (<code>chrome.storage.local</code>), never synced.</p>
+  <form id="form">
+    <label>Hub URL <input id="hubUrl" type="url" placeholder="https://the-hub.your-subdomain.workers.dev" required /></label>
+    <label>Key for the "extension" agent <input id="key" type="password" autocomplete="off" placeholder="hub_extension_…" required /></label>
+    <label class="toggle"><input id="enabled" type="checkbox" /> <span>Add hub context to my messages</span></label>
+    <div class="row">
+      <button type="submit">Save and test</button>
+      <span id="result" class="muted"></span>
+    </div>
+  </form>
+  <script src="options.js" type="module"></script>
+</body>
+</html>
