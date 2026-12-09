@@ -1,0 +1,233 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { ActivityFeed } from './components/ActivityFeed';
+import { ClaimsPanel } from './components/ClaimsPanel';
+import { Drawer } from './components/Drawer';
+import { Icon } from './components/Icons';
+import { Login } from './components/Login';
+import { MemoryPanel } from './components/MemoryPanel';
+import { Stats } from './components/Stats';
+import { TopBar } from './components/TopBar';
+import { Select } from './components/ui';
+import { agentLabel, sortAgents } from './lib/agents';
+import { createApi, savedKey, type Api } from './lib/api';
+import { cx } from './lib/format';
+import type { Selection, Status } from './lib/types';
+import { useHub } from './lib/useHub';
+
+type Theme = 'dark' | 'light';
+
+function useTheme(): [Theme, () => void] {
+  const [theme, setTheme] = useState<Theme>(() => (document.documentElement.classList.contains('dark') ? 'dark' : 'light'));
+  const toggle = useCallback(() => {
+    setTheme((t) => {
+      const next = t === 'dark' ? 'light' : 'dark';
+      document.documentElement.classList.toggle('dark', next === 'dark');
+      try {
+        localStorage.setItem('hub.theme', next);
+      } catch {
+        /* private mode */
+      }
+      return next;
+    });
+  }, []);
+  return [theme, toggle];
+}
+
+function useDebounced<T>(value: T, ms: number): T {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const id = setTimeout(() => setV(value), ms);
+    return () => clearTimeout(id);
+  }, [value, ms]);
+  return v;
+}
+
+const STATUSES: Status[] = ['found', 'shortlisted', 'in_progress', 'claimed', 'done', 'failed', 'dismissed', 'released', 'refused', 'reopened'];
+
+function Dashboard({ api, onLogout, theme, onTheme }: { api: Api; onLogout: (expired: boolean) => void; theme: Theme; onTheme: () => void }) {
+  const onUnauthorized = useCallback(() => onLogout(true), [onLogout]);
+  const { snapshot, agents, live, error, fresh, refresh } = useHub(api, onUnauthorized);
+  const [q, setQ] = useState('');
+  const [agent, setAgent] = useState('');
+  const [topic, setTopic] = useState('');
+  const [status, setStatus] = useState('');
+  const [showHistory, setShowHistory] = useState(false);
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const [meaning, setMeaning] = useState<Set<string>>(new Set());
+  const [toast, setToast] = useState<{ kind: 'ok' | 'error'; text: string; id: number } | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const debouncedQ = useDebounced(q.trim(), 300);
+
+  // "/" focuses search, like Linear/GitHub.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement;
+      if (e.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)) {
+        e.preventDefault();
+        searchRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // Meaning-based memory search on the server, merged with the instant local filter.
+  useEffect(() => {
+    if (debouncedQ.length < 3) {
+      setMeaning(new Set());
+      return;
+    }
+    let cancelled = false;
+    api
+      .search(debouncedQ)
+      .then((r) => !cancelled && setMeaning(new Set(r.hits.filter((h) => h.match !== 'keyword').map((h) => h.id))))
+      .catch(() => !cancelled && setMeaning(new Set()));
+    return () => {
+      cancelled = true;
+    };
+  }, [debouncedQ, api]);
+
+  const notify = useCallback((kind: 'ok' | 'error', text: string) => setToast({ kind, text, id: Date.now() }), []);
+  useEffect(() => {
+    if (!toast) return;
+    const id = setTimeout(() => setToast(null), 3200);
+    return () => clearTimeout(id);
+  }, [toast]);
+
+  const needle = q.trim().toLowerCase();
+  const filtered = Boolean(needle || agent || topic || status);
+
+  const view = useMemo(() => {
+    if (!snapshot) return null;
+    const actions = snapshot.actions.filter(
+      (a) =>
+        (!agent || a.agent === agent) &&
+        (!status || a.status === status) &&
+        (!needle || a.target.includes(needle) || (a.note ?? '').toLowerCase().includes(needle) || agentLabel(a.agent).toLowerCase().includes(needle)),
+    );
+    const memories = snapshot.memories.filter(
+      (m) =>
+        (showHistory || m.active) &&
+        (!agent || m.source_agent === agent) &&
+        (!topic || m.topic === topic) &&
+        (!needle || m.fact.toLowerCase().includes(needle) || m.topic.includes(needle) || m.kind === needle || meaning.has(m.id)),
+    );
+    const claims = snapshot.claims.filter((c) => (!agent || c.agent === agent) && (!needle || c.target.includes(needle)));
+    const topics = [...new Set(snapshot.memories.filter((m) => m.active).map((m) => m.topic))].sort();
+    const meaningOnly = new Set([...meaning].filter((id) => {
+      const m = snapshot.memories.find((x) => x.id === id);
+      return m && !m.fact.toLowerCase().includes(needle);
+    }));
+    return { actions, memories, claims, topics, meaningOnly };
+  }, [snapshot, agent, status, topic, needle, showHistory, meaning]);
+
+  const loading = !snapshot;
+  const agentOptions = sortAgents(agents.filter((a) => a.agent !== 'dashboard')).map((a) => ({ value: a.agent, label: agentLabel(a.agent) }));
+
+  return (
+    <div class="min-h-dvh">
+      <TopBar agents={agents} live={live} theme={theme} onTheme={onTheme} onLogout={() => onLogout(false)} />
+
+      <main class="mx-auto max-w-[1400px] space-y-6 px-4 pb-16 pt-6 sm:px-6 sm:pt-8">
+        <div class="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <h1 class="text-[20px] font-semibold tracking-[-0.025em]">Overview</h1>
+            <p class="mt-0.5 text-[13px] text-muted">What your agents know, and what they’ve done, in one place.</p>
+          </div>
+          {error && live === 'reconnecting' && <p class="text-[12px] text-refused">Connection issue: {error.message} Retrying…</p>}
+        </div>
+
+        <Stats stats={snapshot ? { ...snapshot.stats, open_claims: view!.claims.filter((c) => Date.parse(c.expires_at) > Date.now()).length } : null} />
+
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="relative min-w-[220px] flex-1 sm:max-w-[360px]">
+            <Icon.Search size={15} class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-subtle" />
+            <input
+              ref={searchRef}
+              value={q}
+              onInput={(e) => setQ((e.target as HTMLInputElement).value)}
+              placeholder="Search items, notes and memory…"
+              aria-label="Search"
+              class="h-8 w-full rounded-lg border border-line bg-panel pl-9 pr-9 text-[12.5px] text-fg placeholder:text-subtle focus:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/20"
+            />
+            <kbd class="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 rounded border border-line px-1.5 font-mono text-[10.5px] text-subtle sm:block">/</kbd>
+          </div>
+          <Select label="All agents" value={agent} onChange={setAgent} options={agentOptions} />
+          <Select label="All topics" value={topic} onChange={setTopic} options={(view?.topics ?? []).map((t) => ({ value: t, label: t }))} />
+          <Select label="All statuses" value={status} onChange={setStatus} options={STATUSES.map((s) => ({ value: s, label: (s[0]!.toUpperCase() + s.slice(1)).replace('_', ' ') }))} />
+          {filtered && (
+            <button
+              type="button"
+              onClick={() => {
+                setQ('');
+                setAgent('');
+                setTopic('');
+                setStatus('');
+              }}
+              class="h-8 rounded-lg px-2.5 text-[12.5px] text-muted hover:bg-hover hover:text-fg"
+            >
+              Clear
+            </button>
+          )}
+        </div>
+
+        <div class="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <div class="lg:col-span-7">
+            <ActivityFeed actions={view?.actions ?? []} loading={loading} fresh={fresh.actions} filtered={filtered} selected={selection} onSelect={setSelection} />
+          </div>
+          <div class="flex flex-col gap-6 lg:col-span-5 lg:max-h-[calc(100dvh-280px)] lg:min-h-[560px]">
+            <ClaimsPanel claims={view?.claims ?? []} loading={loading} onSelect={setSelection} />
+            <MemoryPanel
+              memories={view?.memories ?? []}
+              loading={loading}
+              showHistory={showHistory}
+              onToggleHistory={() => setShowHistory((s) => !s)}
+              fresh={fresh.memories}
+              meaningIds={view?.meaningOnly ?? new Set()}
+              filtered={filtered}
+              onSelect={setSelection}
+            />
+          </div>
+        </div>
+      </main>
+
+      <Drawer selection={selection} api={api} onClose={() => setSelection(null)} onSelect={setSelection} onChanged={refresh} notify={notify} />
+
+      {toast && (
+        <div key={toast.id} class="fade-in fixed bottom-5 left-1/2 z-50 -translate-x-1/2 sm:left-auto sm:right-5 sm:translate-x-0">
+          <div class={cx('flex items-center gap-2 rounded-lg border bg-elev px-3.5 py-2.5 text-[12.5px] shadow-panel', toast.kind === 'ok' ? 'border-line-strong text-fg' : 'border-[var(--st-failed)]/40 text-[var(--st-failed)]')}>
+            <span class="h-1.5 w-1.5 rounded-full" style={{ background: toast.kind === 'ok' ? 'var(--st-done)' : 'var(--st-failed)' }} />
+            {toast.text}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function App() {
+  const [key, setKey] = useState<string | null>(() => savedKey.get());
+  const [expired, setExpired] = useState(false);
+  const [theme, toggleTheme] = useTheme();
+  const api = useMemo(() => (key ? createApi(key) : null), [key]);
+
+  const logout = useCallback((wasExpired: boolean) => {
+    savedKey.clear();
+    setExpired(wasExpired);
+    setKey(null);
+  }, []);
+
+  if (!api) {
+    return (
+      <Login
+        expired={expired}
+        onLogin={(k) => {
+          savedKey.set(k);
+          setExpired(false);
+          setKey(k);
+        }}
+      />
+    );
+  }
+  return <Dashboard api={api} onLogout={logout} theme={theme} onTheme={toggleTheme} />;
+}

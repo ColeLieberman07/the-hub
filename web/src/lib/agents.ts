@@ -1,0 +1,36 @@
+/** Each agent gets one colour, used for every dot, chip and border that refers to it. */
+const KNOWN: Record<string, { label: string; color: string }> = {
+  claude: { label: 'Claude', color: '#D97757' },
+  chatgpt: { label: 'ChatGPT', color: '#10A37F' },
+  n8n: { label: 'n8n', color: '#EA4B71' },
+  zapier: { label: 'Zapier', color: '#F5A524' },
+  dashboard: { label: 'Dashboard', color: '#8E8E99' },
+};
+
+const FALLBACK = ['#3B82F6', '#06B6D4', '#84CC16', '#EAB308', '#A855F7', '#14B8A6'];
+
+function hash(s: string): number {
+  let h = 0;
+  for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return h;
+}
+
+export function agentColor(agent: string | null | undefined): string {
+  if (!agent) return '#8E8E99';
+  return KNOWN[agent]?.color ?? FALLBACK[hash(agent) % FALLBACK.length]!;
+}
+
+export function agentLabel(agent: string | null | undefined): string {
+  if (!agent) return 'Unknown';
+  return KNOWN[agent]?.label ?? agent.charAt(0).toUpperCase() + agent.slice(1);
+}
+
+/** Stable display order: known platforms first. */
+export function sortAgents<T extends { agent: string }>(list: T[]): T[] {
+  const order = Object.keys(KNOWN);
+  return [...list].sort((a, b) => {
+    const ia = order.indexOf(a.agent);
+    const ib = order.indexOf(b.agent);
+    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a.agent.localeCompare(b.agent);
+  });
+}

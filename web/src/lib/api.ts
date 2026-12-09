@@ -1,0 +1,59 @@
+import type { MemoryDetail, Pulse, Snapshot, TargetDetail } from './types';
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly hint?: string,
+  ) {
+    super(message);
+  }
+}
+
+export type Api = ReturnType<typeof createApi>;
+
+export function createApi(key: string) {
+  async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    let res: Response;
+    try {
+      res = await fetch(`/api/admin${path}`, {
+        ...init,
+        headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', ...(init.headers ?? {}) },
+      });
+    } catch {
+      throw new ApiError(0, 'network', 'Can’t reach the hub. Check your connection.');
+    }
+    const body = (await res.json().catch(() => null)) as { ok?: boolean; error?: { code: string; message: string; hint?: string } } | null;
+    if (!res.ok || !body?.ok) {
+      throw new ApiError(res.status, body?.error?.code ?? 'http_error', body?.error?.message ?? `Request failed (${res.status})`, body?.error?.hint);
+    }
+    return body as T;
+  }
+
+  const enc = encodeURIComponent;
+  return {
+    pulse: () => request<Pulse>('/pulse'),
+    snapshot: (dayStart: number) => request<Snapshot>(`/snapshot?day_start=${dayStart}`),
+    target: (target: string) => request<TargetDetail>(`/target/${enc(target)}`),
+    memory: (id: string) => request<MemoryDetail>(`/memory/${enc(id)}`),
+    search: (q: string) => request<{ mode: string; hits: Array<{ id: string; match: 'keyword' | 'meaning' | 'both' }> }>(`/search?q=${enc(q)}`),
+    forget: (id: string) => request(`/memory/${enc(id)}/forget`, { method: 'POST' }),
+    release: (target: string) => request(`/target/${enc(target)}/release`, { method: 'POST' }),
+    reopen: (target: string) => request(`/target/${enc(target)}/reopen`, { method: 'POST', body: '{}' }),
+    deleteAction: (id: number) => request(`/action/${id}`, { method: 'DELETE' }),
+  };
+}
+
+const KEY_STORAGE = 'hub.dashboardKey';
+export const savedKey = {
+  get: (): string | null => {
+    try {
+      return localStorage.getItem(KEY_STORAGE);
+    } catch {
+      return null;
+    }
+  },
+  set: (k: string) => localStorage.setItem(KEY_STORAGE, k),
+  clear: () => localStorage.removeItem(KEY_STORAGE),
+};

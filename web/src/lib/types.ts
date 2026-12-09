@@ -1,0 +1,82 @@
+export type Status = 'claimed' | 'found' | 'shortlisted' | 'in_progress' | 'done' | 'failed' | 'dismissed' | 'released' | 'refused' | 'reopened';
+export type TargetState = 'free' | 'expired' | Exclude<Status, 'refused'>;
+export type Kind = 'preference' | 'decision' | 'deadline' | 'fact' | 'contact';
+
+export interface AgentInfo {
+  agent: string;
+  configured: boolean;
+  last_seen_at: string | null;
+  last_tool: string | null;
+}
+
+export interface Action {
+  id: number;
+  target: string;
+  agent: string;
+  source_key: string;
+  status: Status;
+  note: string | null;
+  created_at: string;
+  claim_expires_at: string | null;
+  url?: string | null;
+  topic?: string | null;
+}
+
+export interface Memory {
+  id: string;
+  fact: string;
+  topic: string;
+  kind: Kind;
+  source_agent: string;
+  source_key: string;
+  created_at: string;
+  active: boolean;
+  replaces_id: string | null;
+  replaced_by: string | null;
+  forgotten_at: string | null;
+  forgotten_by: string | null;
+}
+
+export interface OpenClaim {
+  target: string;
+  agent: string | null;
+  state?: string;
+  topic?: string | null;
+  source_key: string | null;
+  claimed_at: string | null;
+  expires_at: string;
+}
+
+export interface Snapshot {
+  rev: number;
+  now: string;
+  agents: AgentInfo[];
+  stats: { memories: number; actions_today: number; open_claims: number; duplicates_blocked: number; duplicates_blocked_today: number };
+  actions: Action[];
+  memories: Memory[];
+  claims: OpenClaim[];
+}
+
+export interface Pulse {
+  rev: number;
+  now: string;
+  agents: AgentInfo[];
+}
+
+export interface TargetDetail {
+  target: string;
+  state: TargetState;
+  holder: string | null;
+  topic?: string | null;
+  expires_at: string | null;
+  updated_at: string | null;
+  advice: string;
+  history: Action[];
+}
+
+export interface MemoryDetail {
+  id: string;
+  chain: Array<Omit<Memory, 'source_key' | 'forgotten_by'>>;
+}
+
+export type Selection = { type: 'target'; target: string; actionId?: number } | { type: 'memory'; id: string };
