@@ -11,13 +11,22 @@ console.log(`Race test against ${BASE}: ${rounds} rounds, 2 simultaneous claims 
 section('Simultaneous claims');
 let claudeWins = 0;
 let n8nWins = 0;
+let attempt = 0;
 for (let i = 1; i <= rounds; i++) {
-  const target = `apply:race-${run}:round-${i}`;
+  const target = `apply:race-${run}:round-${i}-${++attempt}`;
   // Both requests are created before either is awaited, so they hit the edge together.
   const [a, b] = await Promise.all([
     rest('claim', keys.HUB_KEY_CLAUDE, { target, note: 'race: claude' }),
     rest('claim', keys.HUB_KEY_N8N, { target, note: 'race: n8n' }),
   ]);
+  // A key still inside its write rate-limit window (say, straight after verify) isn't a lost race:
+  // wait for the window to pass and replay the round on a fresh target.
+  if (a.status === 429 || b.status === 429) {
+    console.log(`  … rate limited (${a.status === 429 ? 'claude' : 'n8n'} key); waiting 61 s and replaying round ${i}`);
+    await new Promise((r) => setTimeout(r, 61_000));
+    i--;
+    continue;
+  }
   const winners = [a, b].filter((r) => r.body?.result?.claimed === true);
   const losers = [a, b].filter((r) => r.body?.result?.status === 'refused');
 

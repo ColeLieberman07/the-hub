@@ -9,3 +9,6 @@ chatgpt-url.txt
 .env
 .env.*
 *.local.json
+extension-key.txt
+muse-url.txt
+OVERNIGHT_SUMMARY.md

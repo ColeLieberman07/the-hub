@@ -104,7 +104,7 @@ I connected both to the deployed hub and used them for my real internship search
 
 ## What's next
 
-- **Browser extension** that checks the hub before I click "Apply", "Book" or "Buy" on any site, and logs it after.
+- **Extension: check before you click.** The [browser extension](extension/) already adds hub context to ChatGPT and Claude messages; next it should warn before "Apply", "Book" or "Buy" on any site, and log it after.
 - **OAuth 2.1** for the Claude and ChatGPT connectors, replacing the key in the URL, plus per-key scopes such as read-only keys.
 
 ---
@@ -236,7 +236,8 @@ In the same D1 batch, which runs as one serialized transaction, the event insert
 
 ## Security
 
-- **Keys:** one per platform, as Worker secrets named `HUB_KEY_<AGENT>`. Any secret with that prefix registers an agent, so adding Zapier is `wrangler secret put HUB_KEY_ZAPIER` with no code change. A separate `DASHBOARD_KEY` protects `/api/admin/*`, which agent keys can't use.
+- **Keys:** one per agent, created, rotated and revoked from the dashboard's **Agents** tab. The database stores only a SHA-256 hash (plus an 8-character fingerprint and the last 4 characters for display); a new key is shown once. Lookup is uncached, so a rotated or revoked key fails on its very next request. Older Worker secrets named `HUB_KEY_<AGENT>` still work for agents that have no database row yet and are imported on first use. A separate `DASHBOARD_KEY` protects `/api/admin/*`, which agent keys can't use.
+- **Email capture:** read-only OAuth (Gmail `gmail.readonly`; Microsoft `Mail.Read`, `User.Read`, `offline_access`) with PKCE and a one-time state. Tokens are stored AES-256-GCM encrypted under the `TOKEN_KEY` secret. Only message metadata and the provider's short preview are read; only the extracted fact, sender domain, date and a link are stored. See [EMAIL_SETUP.md](EMAIL_SETUP.md).
 - **Comparison:** SHA-256 digests, constant time, and every entry is checked (no early exit).
 - **Attribution:** every memory and action stores the agent *derived from the key* plus the key fingerprint.
 - **Errors:** one shape everywhere: `{ ok: false, error: { code, message, hint, field?, example? } }`. Over MCP the same body comes back as `isError` with a human-readable "How to fix:" line.
@@ -252,6 +253,8 @@ A Preact + Tailwind single page served from the same Worker. The bundle is about
 - **Memory:** fact cards grouped by topic, with a kind label, source agent and age. The **History** toggle shows replaced facts struck through, each linked to its replacement.
 - **Filters:** agent, topic and status, plus one search box (`/` focuses it) across both layers. Memory search also asks the server for meaning matches, which get a "meaning match" tag.
 - **Drawer:** click any item for full details and history.
+- **Agents tab:** every agent with its colour, status, last seen, items found, duplicates blocked and memories saved. Create (key shown once with a copy button and the connector URL), rotate, revoke, recolour.
+- **Connections tab:** connect Gmail or Outlook, **Sync now** or hourly, disconnect (revokes and deletes tokens), and a list of what was captured with links back to each email.
   - *Target:* state, advice, every event with the key that made it, **Release claim**, **Reopen** (done targets) and **Delete event**.
   - *Memory:* the version chain and **Forget**.
   - Every action is confirmed.
@@ -290,6 +293,14 @@ Tick "I trust this application", then pick the connector from the **+** → Deve
 - **HTTP:** create a **Header Auth** credential named `Hub key (n8n)` with Name `x-hub-key` and Value `<HUB_KEY_N8N>`. Then import [`examples/n8n-workflow.json`](examples/n8n-workflow.json): briefing → claim → *Claimed?* → work → log done, with a skip branch when refused.
 - **MCP:** in the MCP Client Tool node (for an AI Agent node), use endpoint `https://the-hub.<your-subdomain>.workers.dev/mcp`, transport HTTP Streamable, and Header Auth with the same credential.
 - **OpenAPI:** `/openapi.json` describes every endpoint, for n8n's OpenAPI tooling or Zapier.
+
+### Meta Muse
+
+Muse adds the hub as a custom connector with the key in an `x-hub-key` header, entered through its credential prompt. See [MUSE_SETUP.md](MUSE_SETUP.md).
+
+### Browser extension (ChatGPT and Claude on the web)
+
+See [extension/README.md](extension/README.md). It uses its own `extension` agent key.
 
 ### Anything else (curl, Zapier, a local model)
 

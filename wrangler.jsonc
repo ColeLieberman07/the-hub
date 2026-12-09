@@ -11,7 +11,7 @@
     "directory": "./dist/web",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/mcp", "/mcp/*", "/openapi.json", "/health"]
+    "run_worker_first": ["/api/*", "/mcp", "/mcp/*", "/openapi.json", "/health", "/oauth/*"]
   },
 
   "d1_databases": [
@@ -34,6 +34,9 @@
     { "name": "RL_WRITE", "namespace_id": "4802", "simple": { "limit": 30, "period": 60 } }
   ],
 
+  // Hourly email sync, for connections set to automatic (manual-only by default).
+  "triggers": { "crons": ["17 * * * *"] },
+
   // Invocation logs would record the request URL, which for /mcp/<key> clients
   // contains the secret. Keep our own structured logs, drop the automatic ones.
   "observability": {
@@ -44,4 +47,7 @@
   // Secrets (wrangler secret put):
   //   HUB_KEY_CLAUDE, HUB_KEY_CHATGPT, HUB_KEY_N8N, ...  any HUB_KEY_<NAME> registers an agent
   //   DASHBOARD_KEY                                      admin key for the dashboard
+  //   TOKEN_KEY                                          32 random bytes (base64), encrypts email OAuth tokens
+  //   GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET            Gmail connect (optional, see EMAIL_SETUP.md)
+  //   MS_CLIENT_ID / MS_CLIENT_SECRET                    Outlook connect (optional)
 }

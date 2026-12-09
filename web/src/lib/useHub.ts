@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { ApiError, type Api } from './api';
+import { setAgentColors } from './agents';
 import { localDayStart } from './format';
 import type { AgentInfo, Snapshot } from './types';
 
@@ -36,6 +37,7 @@ export function useHub(api: Api, onUnauthorized: () => void) {
     known.current = { actions: new Set(snap.actions.map((a) => a.id)), memories: new Set(snap.memories.map((m) => m.id)) };
     rev.current = snap.rev;
     setSnapshot(snap);
+    setAgentColors(snap.agents);
     setAgents(snap.agents);
   }, [api]);
 
@@ -60,6 +62,7 @@ export function useHub(api: Api, onUnauthorized: () => void) {
     inFlight.current = true;
     try {
       const pulse = await api.pulse();
+      setAgentColors(pulse.agents);
       setAgents(pulse.agents);
       if (pulse.rev !== rev.current) await loadSnapshot();
       setLive('live');
