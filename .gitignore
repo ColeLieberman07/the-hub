@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.wrangler/
+.dev.vars
+.keys.local.json
+*.log
+claude-url.txt
+chatgpt-url.txt
+.env
+.env.*
+*.local.json

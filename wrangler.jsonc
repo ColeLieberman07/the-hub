@@ -1,0 +1,47 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "the-hub",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // Dashboard (Preact build). The Worker runs first only for API/MCP paths;
+  // everything else is served straight from the asset store.
+  "assets": {
+    "directory": "./dist/web",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/mcp", "/mcp/*", "/openapi.json", "/health"]
+  },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "the-hub",
+      "database_id": "95f560c9-583a-4e6e-a505-1d6d7321efa5",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // Meaning-based search. Both are optional at runtime: if either binding is
+  // missing or errors, search degrades to keyword-only (FTS5).
+  "ai": { "binding": "AI" },
+  "vectorize": [{ "binding": "VECTORS", "index_name": "the-hub-memories" }],
+
+  // Per-key rate limits (approximate by design, see README).
+  "ratelimits": [
+    { "name": "RL_ALL", "namespace_id": "4801", "simple": { "limit": 120, "period": 60 } },
+    { "name": "RL_WRITE", "namespace_id": "4802", "simple": { "limit": 30, "period": 60 } }
+  ],
+
+  // Invocation logs would record the request URL, which for /mcp/<key> clients
+  // contains the secret. Keep our own structured logs, drop the automatic ones.
+  "observability": {
+    "enabled": true,
+    "logs": { "invocation_logs": false }
+  }
+
+  // Secrets (wrangler secret put):
+  //   HUB_KEY_CLAUDE, HUB_KEY_CHATGPT, HUB_KEY_N8N, ...  any HUB_KEY_<NAME> registers an agent
+  //   DASHBOARD_KEY                                      admin key for the dashboard
+}
