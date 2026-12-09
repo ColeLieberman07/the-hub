@@ -1,0 +1,145 @@
+{
+  "name": "Hub: briefing → claim → work → log",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "a1f0c1de-0001-4c00-9000-000000000001",
+      "name": "Start",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 300]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "t1", "name": "hub", "value": "https://the-hub.YOUR-SUBDOMAIN.workers.dev", "type": "string" },
+            { "id": "t2", "name": "target", "value": "email:cohere:thank-you-note", "type": "string" },
+            { "id": "t3", "name": "topic", "value": "job-search", "type": "string" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1f0c1de-0002-4c00-9000-000000000002",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [200, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.hub }}/api/v1/briefing",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ topic: $json.topic }) }}",
+        "options": {}
+      },
+      "id": "a1f0c1de-0003-4c00-9000-000000000003",
+      "name": "1. Briefing",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [420, 300],
+      "notes": "Catch up first. $json.summary is a compact text block you can feed to an AI Agent node.",
+      "credentials": { "httpHeaderAuth": { "id": "", "name": "Hub key (n8n)" } }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').item.json.hub }}/api/v1/claim",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ target: $('Config').item.json.target, ttl_minutes: 15, note: 'n8n: sending thank-you email' }) }}",
+        "options": {}
+      },
+      "id": "a1f0c1de-0004-4c00-9000-000000000004",
+      "name": "2. Claim",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [640, 300],
+      "credentials": { "httpHeaderAuth": { "id": "", "name": "Hub key (n8n)" } }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.result.claimed }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1f0c1de-0005-4c00-9000-000000000005",
+      "name": "Claimed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [860, 300]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [{ "id": "w1", "name": "outcome", "value": "Sent thank-you email to Priya (Cohere)", "type": "string" }]
+        },
+        "options": {}
+      },
+      "id": "a1f0c1de-0006-4c00-9000-000000000006",
+      "name": "Do the work (replace me)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1080, 200],
+      "notes": "Replace with Gmail / browser / whatever actually performs the action."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').item.json.hub }}/api/v1/log",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ target: $('Config').item.json.target, status: 'done', note: $json.outcome }) }}",
+        "options": {}
+      },
+      "id": "a1f0c1de-0007-4c00-9000-000000000007",
+      "name": "3. Log done",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1300, 200],
+      "credentials": { "httpHeaderAuth": { "id": "", "name": "Hub key (n8n)" } }
+    },
+    {
+      "parameters": {},
+      "id": "a1f0c1de-0008-4c00-9000-000000000008",
+      "name": "Skip: another agent has it",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [1080, 420],
+      "notes": "The hub refused the claim (another agent is on it or already did it). The refusal is recorded and counted on the dashboard."
+    }
+  ],
+  "connections": {
+    "Start": { "main": [[{ "node": "Config", "type": "main", "index": 0 }]] },
+    "Config": { "main": [[{ "node": "1. Briefing", "type": "main", "index": 0 }]] },
+    "1. Briefing": { "main": [[{ "node": "2. Claim", "type": "main", "index": 0 }]] },
+    "2. Claim": { "main": [[{ "node": "Claimed?", "type": "main", "index": 0 }]] },
+    "Claimed?": {
+      "main": [
+        [{ "node": "Do the work (replace me)", "type": "main", "index": 0 }],
+        [{ "node": "Skip: another agent has it", "type": "main", "index": 0 }]
+      ]
+    },
+    "Do the work (replace me)": { "main": [[{ "node": "3. Log done", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {}
+}
