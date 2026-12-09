@@ -1,4 +1,4 @@
-import type { MemoryDetail, Pulse, Snapshot, TargetDetail } from './types';
+import type { ManagedAgent, MemoryDetail, NewKey, Pulse, Snapshot, TargetDetail } from './types';
 
 export class ApiError extends Error {
   constructor(
@@ -42,6 +42,12 @@ export function createApi(key: string) {
     release: (target: string) => request(`/target/${enc(target)}/release`, { method: 'POST' }),
     reopen: (target: string) => request(`/target/${enc(target)}/reopen`, { method: 'POST', body: '{}' }),
     deleteAction: (id: number) => request(`/action/${id}`, { method: 'DELETE' }),
+    agents: () => request<{ agents: ManagedAgent[]; palette: string[] }>('/agents'),
+    createAgent: (name: string, color?: string) => request<NewKey>('/agents', { method: 'POST', body: JSON.stringify({ name, color }) }),
+    rotateAgent: (name: string) => request<NewKey>(`/agents/${enc(name)}/rotate`, { method: 'POST' }),
+    revokeAgent: (name: string) => request(`/agents/${enc(name)}/revoke`, { method: 'POST' }),
+    deleteAgent: (name: string) => request(`/agents/${enc(name)}`, { method: 'DELETE' }),
+    colorAgent: (name: string, color: string) => request(`/agents/${enc(name)}/color`, { method: 'PUT', body: JSON.stringify({ color }) }),
   };
 }
 

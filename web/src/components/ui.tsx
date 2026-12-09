@@ -1,4 +1,5 @@
 import type { ButtonHTMLAttributes, ComponentChildren } from 'preact';
+import { useState } from 'preact/hooks';
 import { agentColor, agentLabel } from '../lib/agents';
 import { cx } from '../lib/format';
 import type { Kind, Status, TargetState } from '../lib/types';
@@ -141,4 +142,40 @@ export function Select({ value, onChange, label, options }: { value: string; onC
 
 export function Mono({ children, class: className }: { children: ComponentChildren; class?: string }) {
   return <span class={cx('font-mono text-[12.5px] tracking-[-0.01em]', className)}>{children}</span>;
+}
+
+export function ConfirmButton({ label, confirmText, icon, onConfirm, danger = true }: { label: string; confirmText: string; icon: ComponentChildren; onConfirm: () => Promise<void>; danger?: boolean }) {
+  const [stage, setStage] = useState<'idle' | 'confirm' | 'busy'>('idle');
+  if (stage === 'idle') {
+    return (
+      <Button onClick={() => setStage('confirm')}>
+        {icon}
+        {label}
+      </Button>
+    );
+  }
+  return (
+    <div class="fade-in flex w-full flex-col gap-2 rounded-lg border border-line-strong bg-sunken p-3">
+      <p class="text-[12.5px] text-muted">{confirmText}</p>
+      <div class="flex justify-end gap-2">
+        <Button variant="ghost" onClick={() => setStage('idle')} disabled={stage === 'busy'}>
+          Cancel
+        </Button>
+        <Button
+          variant={danger ? 'danger' : 'primary'}
+          disabled={stage === 'busy'}
+          onClick={async () => {
+            setStage('busy');
+            try {
+              await onConfirm();
+            } finally {
+              setStage('idle');
+            }
+          }}
+        >
+          {stage === 'busy' ? 'Working…' : label}
+        </Button>
+      </div>
+    </div>
+  );
 }

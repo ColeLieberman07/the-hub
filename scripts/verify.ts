@@ -351,6 +351,38 @@ section('Dashboard API');
   ok(`dashboard search (mode: ${search.body.mode})`, search.body.ok, search.body);
 }
 
+section('Agent manager');
+{
+  const list = await admin('/agents');
+  const byName = new Map((list.body?.agents ?? []).map((a: any) => [a.name, a]));
+  ok('agents list: existing platforms imported and active', ['claude', 'chatgpt', 'n8n'].every((n) => (byName.get(n) as any)?.status === 'active'), list.body);
+  ok('agents list: masked keys only, stats per agent', (list.body?.agents ?? []).every((a: any) => (a.key_masked === null || a.key_masked.includes('••••')) && typeof a.items_found === 'number' && typeof a.memories_saved === 'number' && !('key_hash' in a)), list.body?.agents?.[0]);
+  const name = `verify-${run}`;
+  const created = await admin('/agents', 'POST', { name });
+  const k1: string = created.body?.key ?? '';
+  ok('create agent → key shown once with MCP URL', created.status === 200 && k1.startsWith(`hub_${name}_`) && created.body.mcp_url.endsWith(`/mcp/${k1}`), created.body);
+  const who = await rest('briefing', k1, {});
+  ok('new key works immediately (identity from key)', who.status === 200 && who.body.result.for_agent === name, who.body);
+  const listed = (await admin('/agents')).body.agents.find((a: any) => a.name === name);
+  ok('after creation only the masked key is listed', listed?.key_masked === `hub_${name}_••••••••${k1.slice(-4)}` && !JSON.stringify(listed).includes(k1), listed);
+  const dup = await admin('/agents', 'POST', { name });
+  ok('duplicate name → 409', dup.status === 409, dup.body);
+  const badName = await admin('/agents', 'POST', { name: 'Dashboard' });
+  ok('reserved/invalid name → 400', badName.status === 400, badName.body);
+  const rot = await admin(`/agents/${name}/rotate`, 'POST');
+  const k2: string = rot.body?.key ?? '';
+  ok('rotate → new key; old key rejected at once, new key works', k2 && k2 !== k1 && (await rest('briefing', k1, {})).status === 401 && (await rest('briefing', k2, {})).status === 200, rot.body);
+  const mcpOld = await mcp(`${BASE}/mcp/${k1}`, 'tools/list');
+  ok('old key rejected over MCP too', mcpOld.status === 401);
+  const rev = await admin(`/agents/${name}/revoke`, 'POST');
+  ok('revoke → key rejected on the next request', rev.body?.revoked === true && (await rest('briefing', k2, {})).status === 401, rev.body);
+  const delImported = await admin('/agents/claude', 'DELETE');
+  ok('imported/active agents cannot be deleted', delImported.status === 409, delImported.body);
+  const del = await admin(`/agents/${name}`, 'DELETE');
+  ok('delete revoked test agent', del.body?.deleted === name, del.body);
+  ok('existing platform keys still work', (await rest('briefing', C, {})).status === 200 && (await rest('briefing', G, {})).status === 200 && (await rest('briefing', N, {})).status === 200);
+}
+
 section('Cleanup');
 {
   const p = await fetch(`${BASE}/api/admin/purge`, { method: 'POST', headers: { authorization: `Bearer ${keys.DASHBOARD_KEY}`, 'content-type': 'application/json' }, body: JSON.stringify({ org: `verify-${run}`, topic }) }).then((r) => r.json());

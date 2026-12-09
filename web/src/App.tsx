@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ActivityFeed } from './components/ActivityFeed';
+import { AgentsView } from './components/AgentsView';
 import { ClaimsPanel } from './components/ClaimsPanel';
 import { Drawer } from './components/Drawer';
 import { Icon } from './components/Icons';
@@ -42,6 +43,41 @@ function useDebounced<T>(value: T, ms: number): T {
   return v;
 }
 
+type Tab = 'overview' | 'agents';
+const TABS: Array<{ id: Tab; label: string }> = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'agents', label: 'Agents' },
+];
+const tabFromHash = (): Tab => (TABS.some((t) => `#${t.id}` === location.hash) ? (location.hash.slice(1) as Tab) : 'overview');
+
+function useTab(): [Tab, (t: Tab) => void] {
+  const [tab, setTab] = useState<Tab>(tabFromHash);
+  useEffect(() => {
+    const on = () => setTab(tabFromHash());
+    window.addEventListener('hashchange', on);
+    return () => window.removeEventListener('hashchange', on);
+  }, []);
+  return [tab, (t) => (location.hash = t === 'overview' ? '' : t)];
+}
+
+function Tabs({ tab, onTab }: { tab: Tab; onTab: (t: Tab) => void }) {
+  return (
+    <nav class="flex gap-1 border-b border-line" aria-label="Sections">
+      {TABS.map((t) => (
+        <button
+          key={t.id}
+          type="button"
+          aria-current={tab === t.id ? 'page' : undefined}
+          onClick={() => onTab(t.id)}
+          class={cx('-mb-px border-b-2 px-3 pb-2.5 pt-1 text-[13px] font-medium transition-colors', tab === t.id ? 'border-accent text-fg' : 'border-transparent text-muted hover:text-fg')}
+        >
+          {t.label}
+        </button>
+      ))}
+    </nav>
+  );
+}
+
 const STATUSES: Status[] = ['found', 'shortlisted', 'in_progress', 'claimed', 'done', 'failed', 'dismissed', 'released', 'refused', 'reopened'];
 
 function Dashboard({ api, onLogout, theme, onTheme }: { api: Api; onLogout: (expired: boolean) => void; theme: Theme; onTheme: () => void }) {
@@ -56,6 +92,7 @@ function Dashboard({ api, onLogout, theme, onTheme }: { api: Api; onLogout: (exp
   const [meaning, setMeaning] = useState<Set<string>>(new Set());
   const [toast, setToast] = useState<{ kind: 'ok' | 'error'; text: string; id: number } | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const [tab, setTab] = useTab();
   const debouncedQ = useDebounced(q.trim(), 300);
 
   // "/" focuses search, like Linear/GitHub.
@@ -131,11 +168,20 @@ function Dashboard({ api, onLogout, theme, onTheme }: { api: Api; onLogout: (exp
       <main class="mx-auto max-w-[1400px] space-y-6 px-4 pb-16 pt-6 sm:px-6 sm:pt-8">
         <div class="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <h1 class="text-[20px] font-semibold tracking-[-0.025em]">Overview</h1>
-            <p class="mt-0.5 text-[13px] text-muted">What your agents know, and what they’ve done, in one place.</p>
+            <h1 class="text-[20px] font-semibold tracking-[-0.025em]">{tab === 'agents' ? 'Agents' : 'Overview'}</h1>
+            <p class="mt-0.5 text-[13px] text-muted">
+              {tab === 'agents' ? 'Every platform connected to the hub, with its key and what it has contributed.' : 'What your agents know, and what they’ve done, in one place.'}
+            </p>
           </div>
           {error && live === 'reconnecting' && <p class="text-[12px] text-refused">Connection issue: {error.message} Retrying…</p>}
         </div>
+
+        <Tabs tab={tab} onTab={setTab} />
+
+        {tab === 'agents' ? (
+          <AgentsView api={api} notify={notify} rev={snapshot?.rev ?? 0} />
+        ) : (
+        <>
 
         <Stats stats={snapshot ? { ...snapshot.stats, open_claims: view!.claims.filter((c) => Date.parse(c.expires_at) > Date.now()).length } : null} />
 
@@ -189,6 +235,8 @@ function Dashboard({ api, onLogout, theme, onTheme }: { api: Api; onLogout: (exp
             />
           </div>
         </div>
+        </>
+        )}
       </main>
 
       <Drawer selection={selection} api={api} onClose={() => setSelection(null)} onSelect={setSelection} onChanged={refresh} notify={notify} />

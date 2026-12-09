@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
-import { configuredAgents } from '../auth/keys';
+import { agentsAdmin } from './agents';
+import { importEnvKeys } from '../auth/keys';
 import { ACTION_COLUMNS, check, deleteAction, forceRelease, openClaims, reopen, targetHistory, toActionView, type ActionRow } from '../core/actions';
 import { HubError } from '../core/errors';
 import { forget, memoryChain, reindexAll, toView, type MemoryRow } from '../core/memory';
@@ -18,17 +19,32 @@ type AdminEnv = { Bindings: Env; Variables: { ctx: HubContext } };
  */
 export const admin = new Hono<AdminEnv>();
 
+/** Secret-based keys are imported once per isolate, so agents show up before their first call. */
+let imported = false;
+
 async function agentsWithSeen(env: Env) {
-  const { results } = await env.DB.prepare(`SELECT agent, last_seen_at, last_tool FROM agent_seen`).all<{ agent: string; last_seen_at: number; last_tool: string | null }>();
-  const seen = new Map(results.map((r) => [r.agent, r]));
-  const names = [...new Set([...configuredAgents(env), ...seen.keys()])].sort();
+  if (!imported) {
+    imported = true;
+    await importEnvKeys(env).catch(() => (imported = false));
+  }
+  const [{ results: seenRows }, { results: rows }] = await Promise.all([
+    env.DB.prepare(`SELECT agent, last_seen_at, last_tool FROM agent_seen`).all<{ agent: string; last_seen_at: number; last_tool: string | null }>(),
+    env.DB.prepare(`SELECT name, color, status FROM agents`).all<{ name: string; color: string; status: string }>(),
+  ]);
+  const seen = new Map(seenRows.map((r) => [r.agent, r]));
+  const reg = new Map(rows.map((r) => [r.name, r]));
+  const names = [...new Set([...reg.keys(), ...seen.keys()])].sort();
   return names.map((agent) => ({
     agent,
-    configured: configuredAgents(env).includes(agent),
+    configured: reg.get(agent)?.status === 'active',
+    color: reg.get(agent)?.color ?? null,
+    status: reg.get(agent)?.status ?? null,
     last_seen_at: iso(seen.get(agent)?.last_seen_at),
     last_tool: seen.get(agent)?.last_tool ?? null,
   }));
 }
+
+admin.route('/agents', agentsAdmin);
 
 admin.get('/pulse', async (c) => {
   const env = c.env;

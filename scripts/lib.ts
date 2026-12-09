@@ -25,8 +25,12 @@ export async function rest(tool: string, key: string | null, body?: unknown, met
   return { status: res.status, body: await res.json().catch(() => null) };
 }
 
-export async function admin(path: string, method = 'GET'): Promise<Res> {
-  const res = await fetch(`${BASE}/api/admin${path}`, { method, headers: { authorization: `Bearer ${keys.DASHBOARD_KEY}`, 'content-type': 'application/json' } });
+export async function admin(path: string, method = 'GET', body?: unknown): Promise<Res> {
+  const res = await fetch(`${BASE}/api/admin${path}`, {
+    method,
+    headers: { authorization: `Bearer ${keys.DASHBOARD_KEY}`, 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
   return { status: res.status, body: await res.json().catch(() => null) };
 }
 

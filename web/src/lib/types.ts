@@ -5,6 +5,8 @@ export type Kind = 'preference' | 'decision' | 'deadline' | 'fact' | 'contact';
 export interface AgentInfo {
   agent: string;
   configured: boolean;
+  color?: string | null;
+  status?: 'active' | 'revoked' | null;
   last_seen_at: string | null;
   last_tool: string | null;
 }
@@ -80,3 +82,29 @@ export interface MemoryDetail {
 }
 
 export type Selection = { type: 'target'; target: string; actionId?: number } | { type: 'memory'; id: string };
+
+export interface ManagedAgent {
+  name: string;
+  color: string;
+  status: 'active' | 'revoked';
+  key_masked: string | null;
+  key_fp: string | null;
+  source: 'dashboard' | 'imported';
+  created_at: string;
+  key_created_at: string;
+  revoked_at: string | null;
+  last_seen_at: string | null;
+  last_tool: string | null;
+  items_found: number;
+  duplicates_blocked: number;
+  memories_saved: number;
+}
+
+/** Returned once, when a key is created or rotated. */
+export interface NewKey {
+  agent: string;
+  key: string;
+  mcp_url: string;
+  rest_base: string;
+  header: string;
+}
