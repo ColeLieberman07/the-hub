@@ -8,6 +8,8 @@ import { handleMcp, SERVER_VERSION } from './transport/mcp';
 import { openApiDocument } from './transport/openapi';
 import { handleRest } from './transport/rest';
 import { toolList } from './tools/registry';
+import { oauthPublic } from './email/routes';
+import { syncAllAuto } from './email/sync';
 
 type AppEnv = { Bindings: Env; Variables: { ctx: HubContext } };
 
@@ -138,6 +140,10 @@ app.use('/api/admin/*', async (c, next) => {
 });
 app.route('/api/admin', admin);
 
+// ── OAuth callbacks (email capture) ─────────────────────────────────────────
+
+app.route('/oauth', oauthPublic);
+
 // ── fallbacks ───────────────────────────────────────────────────────────────
 
 app.all('/api/*', () => {
@@ -147,4 +153,11 @@ app.all('/api/*', () => {
 // Anything else is the dashboard (assets normally answer before the Worker runs).
 app.all('*', (c) => c.env.ASSETS.fetch(c.req.raw));
 
-export default app;
+export default {
+  fetch: app.fetch,
+  /** Hourly cron: sync email connections set to automatic (manual-only is the default). */
+  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
+    const waitUntil = (p: Promise<unknown>) => ctx.waitUntil(p.catch((e) => console.error(JSON.stringify({ level: 'error', msg: 'background task failed', error: String(e) }))));
+    ctx.waitUntil(syncAllAuto(env, waitUntil));
+  },
+} satisfies ExportedHandler<Env>;

@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { agentsAdmin } from './agents';
+import { emailAdmin } from '../email/routes';
 import { importEnvKeys } from '../auth/keys';
 import { ACTION_COLUMNS, check, deleteAction, forceRelease, openClaims, reopen, targetHistory, toActionView, type ActionRow } from '../core/actions';
 import { HubError } from '../core/errors';
@@ -45,6 +46,7 @@ async function agentsWithSeen(env: Env) {
 }
 
 admin.route('/agents', agentsAdmin);
+admin.route('/email', emailAdmin);
 
 admin.get('/pulse', async (c) => {
   const env = c.env;

@@ -7,6 +7,13 @@ export interface Env {
   RL_ALL?: RateLimit;
   RL_WRITE?: RateLimit;
   DASHBOARD_KEY?: string;
+  /** Email capture (all optional; Connect stays disabled until set). */
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  MS_CLIENT_ID?: string;
+  MS_CLIENT_SECRET?: string;
+  /** 32 random bytes, base64: AES-GCM key for stored OAuth tokens. */
+  TOKEN_KEY?: string;
   [secret: `HUB_KEY_${string}`]: string | undefined;
 }
 

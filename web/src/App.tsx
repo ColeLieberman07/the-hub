@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ActivityFeed } from './components/ActivityFeed';
 import { AgentsView } from './components/AgentsView';
+import { ConnectionsView } from './components/ConnectionsView';
 import { ClaimsPanel } from './components/ClaimsPanel';
 import { Drawer } from './components/Drawer';
 import { Icon } from './components/Icons';
@@ -43,10 +44,11 @@ function useDebounced<T>(value: T, ms: number): T {
   return v;
 }
 
-type Tab = 'overview' | 'agents';
+type Tab = 'overview' | 'agents' | 'connections';
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: 'overview', label: 'Overview' },
   { id: 'agents', label: 'Agents' },
+  { id: 'connections', label: 'Connections' },
 ];
 const tabFromHash = (): Tab => (TABS.some((t) => `#${t.id}` === location.hash) ? (location.hash.slice(1) as Tab) : 'overview');
 
@@ -168,9 +170,9 @@ function Dashboard({ api, onLogout, theme, onTheme }: { api: Api; onLogout: (exp
       <main class="mx-auto max-w-[1400px] space-y-6 px-4 pb-16 pt-6 sm:px-6 sm:pt-8">
         <div class="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <h1 class="text-[20px] font-semibold tracking-[-0.025em]">{tab === 'agents' ? 'Agents' : 'Overview'}</h1>
+            <h1 class="text-[20px] font-semibold tracking-[-0.025em]">{tab === 'agents' ? 'Agents' : tab === 'connections' ? 'Connections' : 'Overview'}</h1>
             <p class="mt-0.5 text-[13px] text-muted">
-              {tab === 'agents' ? 'Every platform connected to the hub, with its key and what it has contributed.' : 'What your agents know, and what they’ve done, in one place.'}
+              {tab === 'agents' ? 'Every platform connected to the hub, with its key and what it has contributed.' : tab === 'connections' ? 'Email accounts the hub reads (read-only) for application updates, deadlines, bookings and receipts.' : 'What your agents know, and what they’ve done, in one place.'}
             </p>
           </div>
           {error && live === 'reconnecting' && <p class="text-[12px] text-refused">Connection issue: {error.message} Retrying…</p>}
@@ -180,6 +182,8 @@ function Dashboard({ api, onLogout, theme, onTheme }: { api: Api; onLogout: (exp
 
         {tab === 'agents' ? (
           <AgentsView api={api} notify={notify} rev={snapshot?.rev ?? 0} />
+        ) : tab === 'connections' ? (
+          <ConnectionsView api={api} notify={notify} rev={snapshot?.rev ?? 0} />
         ) : (
         <>
 

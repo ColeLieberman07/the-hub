@@ -16,6 +16,8 @@ export type ErrorCode =
   | 'unknown_tool'
   | 'method_not_allowed'
   | 'payload_too_large'
+  | 'not_configured'
+  | 'upstream_error'
   | 'internal';
 
 const STATUS: Record<ErrorCode, number> = {
@@ -32,6 +34,8 @@ const STATUS: Record<ErrorCode, number> = {
   unknown_tool: 404,
   method_not_allowed: 405,
   payload_too_large: 413,
+  not_configured: 412,
+  upstream_error: 502,
   internal: 500,
 };
 

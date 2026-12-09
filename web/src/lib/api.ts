@@ -1,4 +1,4 @@
-import type { ManagedAgent, MemoryDetail, NewKey, Pulse, Snapshot, TargetDetail } from './types';
+import type { EmailState, EmailSync, ManagedAgent, MemoryDetail, NewKey, Pulse, Snapshot, TargetDetail } from './types';
 
 export class ApiError extends Error {
   constructor(
@@ -48,6 +48,11 @@ export function createApi(key: string) {
     revokeAgent: (name: string) => request(`/agents/${enc(name)}/revoke`, { method: 'POST' }),
     deleteAgent: (name: string) => request(`/agents/${enc(name)}`, { method: 'DELETE' }),
     colorAgent: (name: string, color: string) => request(`/agents/${enc(name)}/color`, { method: 'PUT', body: JSON.stringify({ color }) }),
+    email: () => request<EmailState>('/email'),
+    emailConnect: (provider: string) => request<{ url: string }>(`/email/${enc(provider)}/connect`, { method: 'POST' }),
+    emailSync: (id: string) => request<{ summary: EmailSync }>(`/email/${enc(id)}/sync`, { method: 'POST' }),
+    emailAuto: (id: string, auto: boolean) => request(`/email/${enc(id)}/auto`, { method: 'PUT', body: JSON.stringify({ auto }) }),
+    emailDisconnect: (id: string) => request<{ revoked_at_provider: boolean; note: string | null }>(`/email/${enc(id)}`, { method: 'DELETE' }),
   };
 }
 

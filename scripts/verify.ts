@@ -383,6 +383,40 @@ section('Agent manager');
   ok('existing platform keys still work', (await rest('briefing', C, {})).status === 200 && (await rest('briefing', G, {})).status === 200 && (await rest('briefing', N, {})).status === 200);
 }
 
+section('Email capture (no mailbox access, no writes)');
+{
+  const st = await admin('/email');
+  ok('connections: both providers listed with read-only scopes', st.status === 200 && st.body.providers.length === 2 && st.body.providers.every((p: any) => p.scopes.every((s: string) => !/send|modify|compose|readwrite|write/i.test(s))) && Array.isArray(st.body.connections), st.body);
+  ok('connections: tokens never returned', !JSON.stringify(st.body).includes('"tokens"'));
+  const unauth = await fetch(`${BASE}/api/admin/email`);
+  ok('connections API needs the dashboard key', unauth.status === 401);
+  for (const p of st.body?.providers ?? []) {
+    const c = await admin(`/email/${p.id}/connect`, 'POST');
+    if (p.configured && st.body.token_key) {
+      const u = new URL(c.body?.url ?? 'http://x');
+      ok(`${p.id} connect → consent URL with state + PKCE (S256), read-only scope`, c.status === 200 && !!u.searchParams.get('state') && u.searchParams.get('code_challenge_method') === 'S256' && u.searchParams.get('redirect_uri') === p.redirect_uri, c.body);
+    } else {
+      ok(`${p.id} connect before setup → 412 with a hint`, c.status === 412 && c.body?.error?.code === 'not_configured', c.body);
+    }
+  }
+  const forged = await fetch(`${BASE}/oauth/callback/gmail?state=forged-${run}&code=x`, { redirect: 'manual' });
+  ok('OAuth callback with an unknown state → refused (redirect with error)', forged.status === 302 && (forged.headers.get('location') ?? '').includes('email_error'), forged.headers.get('location'));
+  const noState = await fetch(`${BASE}/oauth/callback/outlook`, { redirect: 'manual' });
+  ok('OAuth callback without state → refused', noState.status === 302 && (noState.headers.get('location') ?? '').includes('email_error'));
+  ok('sync / auto / disconnect on unknown connection → 404', (await admin('/email/gmail:nope/sync', 'POST')).status === 404 && (await admin('/email/gmail:nope/auto', 'PUT', { auto: true })).status === 404 && (await admin('/email/gmail:nope', 'DELETE')).status === 404);
+  const pv = await admin('/email/preview', 'POST', {
+    messages: [
+      { from: 'Northwind Careers <no-reply@careers.northwind-test.com>', subject: 'Thank you for applying: Backend Developer Intern', preview: 'We have received your application for the Backend Developer Intern position.' },
+      { from: 'Security <no-reply@accounts.example.com>', subject: 'Your verification code', preview: 'Your code is 448812.' },
+      { from: 'Deals <promo@shop-test.com>', subject: '50% off everything this weekend', preview: 'Our biggest sale of the year. Shop now.' },
+    ],
+  });
+  const r = pv.body?.results ?? [];
+  ok('preview: sign-in code email never reaches the model', r[1]?.skipped === true && r[1]?.extraction === null, r[1]);
+  ok('preview: application confirmation recognised (Workers AI)', r[0]?.extraction?.category === 'application' && r[0]?.domain === 'northwind-test.com', r[0]);
+  ok('preview: promotion ignored', r[2]?.extraction === null, r[2]);
+}
+
 section('Cleanup');
 {
   const p = await fetch(`${BASE}/api/admin/purge`, { method: 'POST', headers: { authorization: `Bearer ${keys.DASHBOARD_KEY}`, 'content-type': 'application/json' }, body: JSON.stringify({ org: `verify-${run}`, topic }) }).then((r) => r.json());
