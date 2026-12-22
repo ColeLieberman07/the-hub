@@ -2,7 +2,7 @@
   // Throwaway local Worker for `npm test`: same code, own empty database, no
   // Workers AI or Vectorize (both always go to the network), roomy rate limits.
   "name": "the-hub-test",
-  "main": "../src/index.ts",
+  "main": "worker.ts",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
   "assets": {

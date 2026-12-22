@@ -1,6 +1,5 @@
 // 20 real HTTP requests at the same instant against wrangler dev, each from a
 // different agent. Whatever they race on, exactly one may win.
-import { Agent, request } from 'node:http';
 import { admin, BASE, ok, rest, section, summary, type Res } from '../scripts/lib.ts';
 
 const N = 20;
@@ -17,30 +16,19 @@ const agents = await Promise.all(
 await Promise.all(agents.map((a) => rest('check', a.key, { target: 'email:warm:up' })));
 console.log(`${N} simultaneous requests per round, ${ROUNDS} rounds, against ${BASE}`);
 
-const pool = new Agent({ keepAlive: true, maxSockets: N });
 /**
- * N requests on N open connections. Each one is sent except for the last byte
- * of its body, so the Worker has all of them in hand and waiting; then the last
- * bytes go out together. Plain fetch() calls get handled one after another.
+ * N requests at once. The gate in test/worker.ts holds each one between its lookup
+ * and its write until all N are there; if they didn't overlap, the round fails.
  */
-async function volley(body: (i: number) => unknown, tool = 'claim', key = (i: number) => agents[i]!.key): Promise<Res[]> {
-  const sent = Array.from({ length: N }, (_, i) => {
-    const payload = Buffer.from(JSON.stringify(body(i)));
-    const req = request(`${BASE}/api/v1/${tool}`, { method: 'POST', agent: pool, headers: { 'content-type': 'application/json', 'content-length': payload.length, 'x-hub-key': key(i) } });
-    const done = new Promise<Res>((resolve, reject) => {
-      req.on('error', reject);
-      req.on('response', (res) => {
-        let text = '';
-        res.on('data', (d) => (text += d));
-        res.on('end', () => resolve({ status: res.statusCode!, body: JSON.parse(text) }));
-      });
-    });
-    req.write(payload.subarray(0, -1));
-    return { fire: () => req.end(payload.subarray(-1)), done };
-  });
-  await new Promise((r) => setTimeout(r, 150));
-  sent.forEach((s) => s.fire());
-  return Promise.all(sent.map((s) => s.done));
+let volleys = 0;
+function volley(body: (i: number) => unknown, tool = 'claim', key = (i: number) => agents[i]!.key): Promise<Res[]> {
+  const gate = `${run}-${++volleys}/${N}`;
+  return Promise.all(
+    Array.from({ length: N }, async (_, i) => {
+      const res = await fetch(`${BASE}/api/v1/${tool}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-hub-key': key(i), 'x-test-gate': gate }, body: JSON.stringify(body(i)) });
+      return { status: res.status, body: await res.json() };
+    }),
+  );
 }
 const won = (rs: Res[]) => rs.filter((r) => r.body?.result?.claimed === true);
 const lost = (rs: Res[]) => rs.filter((r) => r.status === 200 && r.body?.result?.status === 'refused');
@@ -73,7 +61,7 @@ for (let r = 1; r <= ROUNDS; r++) {
   ok(`round ${r}: all ${N} retries after done → ALREADY DONE with the receipt`, again.every((x) => x.body?.result?.claimed === false && x.body.result.already_done?.receipt === `msg-${r}` && x.body.summary.includes(`ALREADY DONE by ${winner.name}`)), again.find((x) => x.body?.result?.already_done?.receipt !== `msg-${r}`)?.body);
 }
 
-ok(`the requests really overlapped: ${inDatabase}/${ROUNDS * (N - 1)} losers were stopped inside the transaction`, inDatabase > 0);
+ok(`all ${ROUNDS * (N - 1)} losers got past the lookup and were stopped inside the transaction`, inDatabase === ROUNDS * (N - 1), { inDatabase });
 
 section(`${N} agents, same link, ${N} different item names`);
 for (let r = 1; r <= ROUNDS; r++) {
@@ -101,5 +89,4 @@ for (let r = 1; r <= ROUNDS; r++) {
   ok(`round ${r}: 1 clean claim, ${N - 1} told to verify first`, clean.length === 1 && rs.filter((x) => x.body?.result?.outcome_unknown === true).length === N - 1, { clean: clean.length });
 }
 
-pool.destroy();
 process.exit(summary());
