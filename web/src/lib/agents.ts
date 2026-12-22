@@ -24,14 +24,27 @@ export function setAgentColors(list: Array<{ agent: string; color?: string | nul
   for (const a of list) if (a.color) custom.set(a.agent, a.color);
 }
 
+/** Display names by handle, for agents that belong to someone else ('sam/claude'). */
+const people = new Map<string, string>();
+export function setPeople(list: Array<{ id: string; name: string }>): void {
+  people.clear();
+  for (const p of list) people.set(p.id, p.name);
+}
+
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+export const personName = (handle: string): string => people.get(handle) ?? capital(handle);
+
 export function agentColor(agent: string | null | undefined): string {
   if (!agent) return '#8E8E99';
-  return custom.get(agent) ?? KNOWN[agent]?.color ?? FALLBACK[hash(agent) % FALLBACK.length]!;
+  const base = agent.slice(agent.indexOf('/') + 1);
+  return custom.get(agent) ?? KNOWN[base]?.color ?? FALLBACK[hash(agent) % FALLBACK.length]!;
 }
 
 export function agentLabel(agent: string | null | undefined): string {
   if (!agent) return 'Unknown';
-  return KNOWN[agent]?.label ?? agent.charAt(0).toUpperCase() + agent.slice(1);
+  const slash = agent.indexOf('/');
+  if (slash > 0) return `${personName(agent.slice(0, slash))}’s ${agentLabel(agent.slice(slash + 1))}`;
+  return KNOWN[agent]?.label ?? capital(agent);
 }
 
 /** Stable display order: known platforms first. */

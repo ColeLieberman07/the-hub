@@ -31,7 +31,9 @@ function refusedLead(a: Action): string {
 function refusedText(a: Action): string {
   const m = a.note?.match(/^blocked: (already done|held) by (\S+)/);
   if (!m) return a.note ?? 'Duplicate blocked';
-  return m[1] === 'already done' ? `Already done by ${agentLabel(m[2])}` : `${agentLabel(m[2])} is already working on it`;
+  // The note names the agent as stored; blocked_by names it as the viewer knows it.
+  const by = agentLabel(a.blocked_by ?? m[2]);
+  return m[1] === 'already done' ? `Already done by ${by}` : `${by} is already working on it`;
 }
 
 function Row({ a, now, fresh, selected, onSelect }: { a: Action; now: number; fresh: boolean; selected: boolean; onSelect: (s: Selection) => void }) {

@@ -1,9 +1,9 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { agentLabel } from '../lib/agents';
+import { agentLabel, personName } from '../lib/agents';
 import { ApiError, type Api } from '../lib/api';
 import { countdown, cx, fullDate, timeAgo, useNow } from '../lib/format';
-import { isDuplicate, type MemoryDetail, type Selection, type TargetDetail } from '../lib/types';
+import { isDuplicate, type MemoryDetail, type Selection, type TargetDetail, type Viewer } from '../lib/types';
 import { Icon } from './Icons';
 import { AgentDot, AgentName, Button, ConfirmButton, KindLabel, Mono, StatusBadge } from './ui';
 
@@ -36,7 +36,10 @@ function Receipt({ value }: { value: string }) {
 
 // ── target ──────────────────────────────────────────────────────────────────
 
-function TargetView({ detail, actionId, api, notify, reload, onChanged }: { detail: TargetDetail; actionId?: number; api: Api; notify: Notify; reload: () => void; onChanged: () => void }) {
+/** The server decides; this only hides buttons it would refuse. Someone else's agent reads 'person/agent'. */
+const mayManage = (viewer: Viewer, holder: string | null) => viewer.owner || !holder?.includes('/');
+
+function TargetView({ detail, actionId, viewer, api, notify, reload, onChanged }: { detail: TargetDetail; actionId?: number; viewer: Viewer; api: Api; notify: Notify; reload: () => void; onChanged: () => void }) {
   const now = useNow(1000);
   const run = async (fn: () => Promise<unknown>, ok: string) => {
     try {
@@ -62,6 +65,13 @@ function TargetView({ detail, actionId, api, notify, reload, onChanged }: { deta
 
         <p class="rounded-lg border border-line bg-sunken px-3.5 py-2.5 text-[12.5px] leading-relaxed text-muted">{detail.advice}</p>
 
+        {detail.private && (
+          <p class="flex items-start gap-2 text-[12.5px] leading-relaxed text-muted">
+            <Icon.Lock size={14} class="mt-0.5 shrink-0 text-subtle" />
+            Private: its owner hasn’t shared this topic, so you see only that it is taken, by whom and when.
+          </p>
+        )}
+
         <dl class="grid grid-cols-2 gap-4">
           <Field label="State">{detail.state}</Field>
           <Field label="Holder">{detail.holder ? agentLabel(detail.holder) : '-'}</Field>
@@ -84,10 +94,10 @@ function TargetView({ detail, actionId, api, notify, reload, onChanged }: { deta
                 {s.holder && <span class="text-muted">{agentLabel(s.holder)}</span>}
                 {s.receipt && <Receipt value={s.receipt} />}
                 <span class="ml-auto">
-                  {s.state === 'in_progress' && (
+                  {s.state === 'in_progress' && mayManage(viewer, s.holder) && (
                     <ConfirmButton label="Release" icon={<Icon.Unlock size={14} />} danger={false} confirmText={`Release step ${s.step}?`} onConfirm={() => run(() => api.release(detail.target, s.step), 'Step released')} />
                   )}
-                  {s.state === 'done' && (
+                  {s.state === 'done' && mayManage(viewer, s.holder) && (
                     <ConfirmButton label="Reopen" icon={<Icon.Reopen size={14} />} danger={false} confirmText={`Reopen step ${s.step}? Agents will be able to do it again.`} onConfirm={() => run(() => api.reopen(detail.target, s.step), 'Step reopened')} />
                   )}
                 </span>
@@ -96,7 +106,7 @@ function TargetView({ detail, actionId, api, notify, reload, onChanged }: { deta
           </ul>
         )}
 
-        {(detail.state === 'claimed' || detail.state === 'in_progress' || detail.state === 'done' || detail.state === 'dismissed') && (
+        {mayManage(viewer, detail.holder) && (detail.state === 'claimed' || detail.state === 'in_progress' || detail.state === 'done' || detail.state === 'dismissed') && (
           <div class="flex flex-wrap gap-2">
             {(detail.state === 'claimed' || detail.state === 'in_progress') && (
               <ConfirmButton
@@ -163,7 +173,7 @@ function TargetView({ detail, actionId, api, notify, reload, onChanged }: { deta
                     </>
                   )}
                 </div>
-                {a.id === actionId && (
+                {a.id === actionId && viewer.owner && (
                   <div class="mt-3">
                     <ConfirmButton
                       label="Delete event"
@@ -184,7 +194,7 @@ function TargetView({ detail, actionId, api, notify, reload, onChanged }: { deta
 
 // ── memory ──────────────────────────────────────────────────────────────────
 
-function MemoryView({ detail, api, notify, reload, onChanged, onSelect }: { detail: MemoryDetail; api: Api; notify: Notify; reload: () => void; onChanged: () => void; onSelect: (s: Selection) => void }) {
+function MemoryView({ detail, viewer, api, notify, reload, onChanged, onSelect }: { detail: MemoryDetail; viewer: Viewer; api: Api; notify: Notify; reload: () => void; onChanged: () => void; onSelect: (s: Selection) => void }) {
   const now = useNow(30_000);
   const m = detail.chain.find((x) => x.id === detail.id)!;
   const status = m.active ? 'Active' : m.replaced_by ? 'Replaced' : 'Forgotten';
@@ -210,11 +220,12 @@ function MemoryView({ detail, api, notify, reload, onChanged, onSelect }: { deta
           <Field label="Source">
             <AgentName agent={m.source_agent} />
           </Field>
+          {viewer.team && m.user && <Field label="Person">{m.user === viewer.me ? 'You' : personName(m.user)}</Field>}
           <Field label="Created">{fullDate(m.created_at)}</Field>
           {m.forgotten_at && <Field label="Forgotten">{fullDate(m.forgotten_at)}</Field>}
         </dl>
 
-        {m.active && (
+        {m.active && (!m.user || m.user === viewer.me) && (
           <ConfirmButton
             label="Forget"
             icon={<Icon.Trash size={14} />}
@@ -270,7 +281,7 @@ function MemoryView({ detail, api, notify, reload, onChanged, onSelect }: { deta
 
 // ── shell ───────────────────────────────────────────────────────────────────
 
-export function Drawer({ selection, api, onClose, onSelect, onChanged, notify }: { selection: Selection | null; api: Api; onClose: () => void; onSelect: (s: Selection) => void; onChanged: () => void; notify: Notify }) {
+export function Drawer({ selection, viewer, api, onClose, onSelect, onChanged, notify }: { selection: Selection | null; viewer: Viewer; api: Api; onClose: () => void; onSelect: (s: Selection) => void; onChanged: () => void; notify: Notify }) {
   const [data, setData] = useState<{ kind: 'target'; d: TargetDetail } | { kind: 'memory'; d: MemoryDetail } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
@@ -324,9 +335,9 @@ export function Drawer({ selection, api, onClose, onSelect, onChanged, notify }:
               <div class="skeleton h-24 w-full" />
             </div>
           ) : data!.kind === 'target' ? (
-            <TargetView detail={data!.d} actionId={selection.type === 'target' ? selection.actionId : undefined} api={api} notify={notify} reload={reload} onChanged={onChanged} />
+            <TargetView viewer={viewer} detail={data!.d} actionId={selection.type === 'target' ? selection.actionId : undefined} api={api} notify={notify} reload={reload} onChanged={onChanged} />
           ) : (
-            <MemoryView detail={data!.d} api={api} notify={notify} reload={reload} onChanged={onChanged} onSelect={onSelect} />
+            <MemoryView viewer={viewer} detail={data!.d} api={api} notify={notify} reload={reload} onChanged={onChanged} onSelect={onSelect} />
           )}
         </div>
       </div>

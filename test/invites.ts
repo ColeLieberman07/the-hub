@@ -67,13 +67,23 @@ section('Owner login');
   ok('anyone can change their display name', (await dash(sam.login, '/team/me', 'PUT', { name: 'Samantha' })).body.name === 'Samantha' && (await admin('/team/me', 'PUT', { name: '  ' })).status === 400);
 }
 
+section('The dashboard knows who is signed in');
+{
+  const o = (await admin('/pulse')).body;
+  const s = (await dash(sam.login, '/pulse')).body;
+  ok('owner', o.me === 'owner' && o.owner === true && o.team === true, o);
+  ok('teammate, with everyone’s names', s.me === 'sam' && s.owner === false && s.team === true && s.people.find((p: any) => p.id === 'sam')?.name === 'Samantha' && s.people.some((p: any) => p.id === 'owner'), s);
+  ok('names carry nothing else', s.people.every((p: any) => Object.keys(p).join() === 'id,name'), s.people);
+  ok('the owner can still list aliases', (await admin('/aliases')).body.ok === true);
+}
+
 section('What a teammate may not do');
 {
   const S = sam.login;
   const routes: Array<[string, string, object?]> = [
     ['/team/invites', 'POST', {}], ['/team/invites/i_x', 'DELETE'], ['/team/people/kim/remove', 'POST'],
     ['/email', 'GET'], ['/email/gmail/connect', 'POST'], ['/email/x/sync', 'POST'], ['/email/x/auto', 'PUT', { auto: true }], ['/email/x', 'DELETE'], ['/email/preview', 'POST', {}],
-    ['/aliases', 'PUT', { alias: 'a', canonical: 'b' }], ['/aliases/coke', 'DELETE'], ['/purge', 'POST', { topic: 't' }], ['/reindex', 'POST'], ['/action/1', 'DELETE'],
+    ['/aliases', 'GET'], ['/aliases', 'PUT', { alias: 'a', canonical: 'b' }], ['/aliases/coke', 'DELETE'], ['/purge', 'POST', { topic: 't' }], ['/reindex', 'POST'], ['/action/1', 'DELETE'],
   ];
   const got = await Promise.all(routes.map(async ([p, m, b]) => [`${m} ${p}`, (await dash(S, p, m, b)).status] as const));
   ok(`${routes.length} owner-only routes → 403`, got.every(([, s]) => s === 403), got.filter(([, s]) => s !== 403));

@@ -1,4 +1,4 @@
-import type { EmailState, EmailSync, ManagedAgent, MemoryDetail, NewKey, Pulse, Snapshot, TargetDetail } from './types';
+import type { EmailState, EmailSync, ManagedAgent, MemoryDetail, NewKey, Pulse, Snapshot, TargetDetail, TeamState } from './types';
 
 export class ApiError extends Error {
   constructor(
@@ -13,23 +13,28 @@ export class ApiError extends Error {
 
 export type Api = ReturnType<typeof createApi>;
 
-export function createApi(key: string) {
-  async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-    let res: Response;
-    try {
-      res = await fetch(`/api/admin${path}`, {
-        ...init,
-        headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', ...(init.headers ?? {}) },
-      });
-    } catch {
-      throw new ApiError(0, 'network', 'Can’t reach the hub. Check your connection.');
-    }
-    const body = (await res.json().catch(() => null)) as { ok?: boolean; error?: { code: string; message: string; hint?: string } } | null;
-    if (!res.ok || !body?.ok) {
-      throw new ApiError(res.status, body?.error?.code ?? 'http_error', body?.error?.message ?? `Request failed (${res.status})`, body?.error?.hint);
-    }
-    return body as T;
+async function send<T>(url: string, init: RequestInit, headers: Record<string, string> = {}): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(url, { ...init, headers: { 'content-type': 'application/json', ...headers } });
+  } catch {
+    throw new ApiError(0, 'network', 'Can’t reach the hub. Check your connection.');
   }
+  const body = (await res.json().catch(() => null)) as { ok?: boolean; error?: { code: string; message: string; hint?: string } } | null;
+  if (!res.ok || !body?.ok) {
+    throw new ApiError(res.status, body?.error?.code ?? 'http_error', body?.error?.message ?? `Request failed (${res.status})`, body?.error?.hint);
+  }
+  return body as T;
+}
+
+/** Invites are accepted before there is a key: the one-time token is the credential. */
+export const joinApi = {
+  check: (token: string) => send<{ for_user: string | null; expires_at: string }>('/api/join/check', { method: 'POST', body: JSON.stringify({ token }) }),
+  accept: (token: string, handle?: string, name?: string) => send<{ user: string; key: string }>('/api/join', { method: 'POST', body: JSON.stringify({ token, handle, name }) }),
+};
+
+export function createApi(key: string) {
+  const request = <T>(path: string, init: RequestInit = {}) => send<T>(`/api/admin${path}`, init, { authorization: `Bearer ${key}` });
 
   const enc = encodeURIComponent;
   return {
@@ -48,6 +53,12 @@ export function createApi(key: string) {
     revokeAgent: (name: string) => request(`/agents/${enc(name)}/revoke`, { method: 'POST' }),
     deleteAgent: (name: string) => request(`/agents/${enc(name)}`, { method: 'DELETE' }),
     colorAgent: (name: string, color: string) => request(`/agents/${enc(name)}/color`, { method: 'PUT', body: JSON.stringify({ color }) }),
+    team: () => request<TeamState>('/team'),
+    setName: (name: string) => request('/team/me', { method: 'PUT', body: JSON.stringify({ name }) }),
+    shareTopic: (topic: string, shared: boolean) => request(`/team/topics/${enc(topic)}`, { method: 'PUT', body: JSON.stringify({ shared }) }),
+    createInvite: (expiresHours: number, forUser?: string) => request<{ id: string; link: string; expires_at: string }>('/team/invites', { method: 'POST', body: JSON.stringify({ expires_hours: expiresHours, for_user: forUser }) }),
+    revokeInvite: (id: string) => request(`/team/invites/${enc(id)}`, { method: 'DELETE' }),
+    removePerson: (id: string) => request(`/team/people/${enc(id)}/remove`, { method: 'POST' }),
     email: () => request<EmailState>('/email'),
     emailConnect: (provider: string) => request<{ url: string }>(`/email/${enc(provider)}/connect`, { method: 'POST' }),
     emailSync: (id: string) => request<{ summary: EmailSync }>(`/email/${enc(id)}/sync`, { method: 'POST' }),

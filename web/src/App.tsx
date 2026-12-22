@@ -5,15 +5,18 @@ import { ConnectionsView } from './components/ConnectionsView';
 import { ClaimsPanel } from './components/ClaimsPanel';
 import { Drawer } from './components/Drawer';
 import { Icon } from './components/Icons';
+import { Join } from './components/Join';
 import { Login } from './components/Login';
 import { MemoryPanel } from './components/MemoryPanel';
 import { Stats } from './components/Stats';
+import { TeamView } from './components/TeamView';
 import { TopBar } from './components/TopBar';
 import { Select } from './components/ui';
-import { agentLabel, sortAgents } from './lib/agents';
+import { agentLabel, personName, sortAgents } from './lib/agents';
 import { createApi, savedKey, type Api } from './lib/api';
 import { cx } from './lib/format';
-import type { Selection, Status } from './lib/types';
+import { inviteToken } from './lib/invite';
+import type { Selection, Status, Viewer } from './lib/types';
 import { useHub } from './lib/useHub';
 
 type Theme = 'dark' | 'light';
@@ -44,12 +47,15 @@ function useDebounced<T>(value: T, ms: number): T {
   return v;
 }
 
-type Tab = 'overview' | 'agents' | 'connections';
-const TABS: Array<{ id: Tab; label: string }> = [
-  { id: 'overview', label: 'Overview' },
-  { id: 'agents', label: 'Agents' },
-  { id: 'connections', label: 'Connections' },
+type Tab = 'overview' | 'agents' | 'team' | 'connections';
+const TABS: Array<{ id: Tab; label: string; about: string }> = [
+  { id: 'overview', label: 'Overview', about: 'What your agents know, and what they’ve done, in one place.' },
+  { id: 'agents', label: 'Agents', about: 'Every platform you’ve connected to the hub, with its key and what it has contributed.' },
+  { id: 'team', label: 'Team', about: 'Who is on this hub, and which of your topics they can see.' },
+  { id: 'connections', label: 'Connections', about: 'Email accounts the hub reads (read-only) for application updates, deadlines, bookings and receipts.' },
 ];
+/** Team needs migration 0009; email belongs to the owner. */
+const tabsFor = (v: Viewer | null) => TABS.filter((t) => (t.id === 'team' ? v?.team : t.id === 'connections' ? v?.owner : true));
 const tabFromHash = (): Tab => (TABS.some((t) => `#${t.id}` === location.hash) ? (location.hash.slice(1) as Tab) : 'overview');
 
 function useTab(): [Tab, (t: Tab) => void] {
@@ -62,10 +68,10 @@ function useTab(): [Tab, (t: Tab) => void] {
   return [tab, (t) => (location.hash = t === 'overview' ? '' : t)];
 }
 
-function Tabs({ tab, onTab }: { tab: Tab; onTab: (t: Tab) => void }) {
+function Tabs({ tabs, tab, onTab }: { tabs: typeof TABS; tab: Tab; onTab: (t: Tab) => void }) {
   return (
     <nav class="flex gap-1 border-b border-line" aria-label="Sections">
-      {TABS.map((t) => (
+      {tabs.map((t) => (
         <button
           key={t.id}
           type="button"
@@ -84,7 +90,9 @@ const STATUSES: Status[] = ['found', 'shortlisted', 'in_progress', 'claimed', 'd
 
 function Dashboard({ api, onLogout, theme, onTheme }: { api: Api; onLogout: (expired: boolean) => void; theme: Theme; onTheme: () => void }) {
   const onUnauthorized = useCallback(() => onLogout(true), [onLogout]);
-  const { snapshot, agents, live, error, fresh, refresh } = useHub(api, onUnauthorized);
+  const { snapshot, agents, viewer: who, live, error, fresh, refresh } = useHub(api, onUnauthorized);
+  // Until the first pulse: assume the least.
+  const viewer: Viewer = who ?? { me: '', owner: false, team: false };
   const [q, setQ] = useState('');
   const [agent, setAgent] = useState('');
   const [topic, setTopic] = useState('');
@@ -94,7 +102,10 @@ function Dashboard({ api, onLogout, theme, onTheme }: { api: Api; onLogout: (exp
   const [meaning, setMeaning] = useState<Set<string>>(new Set());
   const [toast, setToast] = useState<{ kind: 'ok' | 'error'; text: string; id: number } | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const [tab, setTab] = useTab();
+  const [hashTab, setTab] = useTab();
+  const tabs = tabsFor(who);
+  const current = tabs.find((t) => t.id === hashTab) ?? TABS[0]!;
+  const tab = current.id;
   const debouncedQ = useDebounced(q.trim(), 300);
 
   // "/" focuses search, like Linear/GitHub.
@@ -161,27 +172,29 @@ function Dashboard({ api, onLogout, theme, onTheme }: { api: Api; onLogout: (exp
   }, [snapshot, agent, status, topic, needle, showHistory, meaning]);
 
   const loading = !snapshot;
-  const agentOptions = sortAgents(agents.filter((a) => a.agent !== 'dashboard')).map((a) => ({ value: a.agent, label: agentLabel(a.agent) }));
+  // Teammates' agents appear only through what they shared, so take those from the data.
+  const seenAgents = new Set([...agents.map((a) => a.agent), ...(snapshot?.actions ?? []).map((a) => a.agent), ...(snapshot?.memories ?? []).map((m) => m.source_agent)]);
+  const agentOptions = sortAgents([...seenAgents].filter((a) => a !== 'dashboard' && !a.endsWith('/dashboard')).map((agent) => ({ agent }))).map((a) => ({ value: a.agent, label: agentLabel(a.agent) }));
 
   return (
     <div class="min-h-dvh">
-      <TopBar agents={agents} live={live} theme={theme} onTheme={onTheme} onLogout={() => onLogout(false)} />
+      <TopBar agents={agents} live={live} theme={theme} onTheme={onTheme} onLogout={() => onLogout(false)} who={viewer.team ? personName(viewer.me) : undefined} />
 
       <main class="mx-auto max-w-[1400px] space-y-6 px-4 pb-16 pt-6 sm:px-6 sm:pt-8">
         <div class="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <h1 class="text-[20px] font-semibold tracking-[-0.025em]">{tab === 'agents' ? 'Agents' : tab === 'connections' ? 'Connections' : 'Overview'}</h1>
-            <p class="mt-0.5 text-[13px] text-muted">
-              {tab === 'agents' ? 'Every platform connected to the hub, with its key and what it has contributed.' : tab === 'connections' ? 'Email accounts the hub reads (read-only) for application updates, deadlines, bookings and receipts.' : 'What your agents know, and what they’ve done, in one place.'}
-            </p>
+            <h1 class="text-[20px] font-semibold tracking-[-0.025em]">{current.label}</h1>
+            <p class="mt-0.5 text-[13px] text-muted">{current.about}</p>
           </div>
           {error && live === 'reconnecting' && <p class="text-[12px] text-refused">Connection issue: {error.message} Retrying…</p>}
         </div>
 
-        <Tabs tab={tab} onTab={setTab} />
+        <Tabs tabs={tabs} tab={tab} onTab={setTab} />
 
         {tab === 'agents' ? (
           <AgentsView api={api} notify={notify} rev={snapshot?.rev ?? 0} />
+        ) : tab === 'team' ? (
+          <TeamView api={api} notify={notify} rev={snapshot?.rev ?? 0} />
         ) : tab === 'connections' ? (
           <ConnectionsView api={api} notify={notify} rev={snapshot?.rev ?? 0} />
         ) : (
@@ -243,7 +256,7 @@ function Dashboard({ api, onLogout, theme, onTheme }: { api: Api; onLogout: (exp
         )}
       </main>
 
-      <Drawer selection={selection} api={api} onClose={() => setSelection(null)} onSelect={setSelection} onChanged={refresh} notify={notify} />
+      <Drawer selection={selection} viewer={viewer} api={api} onClose={() => setSelection(null)} onSelect={setSelection} onChanged={refresh} notify={notify} />
 
       {toast && (
         <div key={toast.id} class="fade-in fixed bottom-5 left-1/2 z-50 -translate-x-1/2 sm:left-auto sm:right-5 sm:translate-x-0">
@@ -262,6 +275,12 @@ export function App() {
   const [expired, setExpired] = useState(false);
   const [theme, toggleTheme] = useTheme();
   const api = useMemo(() => (key ? createApi(key) : null), [key]);
+  const [invite, setInvite] = useState(() => inviteToken(location.hash));
+  useEffect(() => {
+    const on = () => setInvite(inviteToken(location.hash));
+    window.addEventListener('hashchange', on);
+    return () => window.removeEventListener('hashchange', on);
+  }, []);
 
   const logout = useCallback((wasExpired: boolean) => {
     savedKey.clear();
@@ -269,6 +288,28 @@ export function App() {
     setKey(null);
   }, []);
 
+  /** Drop the token from the address bar once we're done with it. */
+  const leaveInvite = (tab: string) => {
+    history.replaceState(null, '', location.pathname + tab);
+    setInvite(null);
+  };
+
+  if (invite) {
+    return (
+      <Join
+        key={invite}
+        token={invite}
+        signedIn={!!key}
+        onCancel={() => leaveInvite('')}
+        onDone={(k, isNew) => {
+          savedKey.set(k);
+          setExpired(false);
+          setKey(k);
+          leaveInvite(isNew ? '#agents' : '');
+        }}
+      />
+    );
+  }
   if (!api) {
     return (
       <Login

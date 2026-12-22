@@ -4,30 +4,9 @@ import { ApiError, type Api } from '../lib/api';
 import { cx, timeAgo, useNow } from '../lib/format';
 import type { ManagedAgent, NewKey } from '../lib/types';
 import { Icon } from './Icons';
-import { Button, ConfirmButton, EmptyState, Mono, Panel, PanelHeader, SkeletonRows } from './ui';
+import { Button, ConfirmButton, CopyField, EmptyState, Mono, Panel, PanelHeader, SkeletonRows } from './ui';
 
 type Notify = (kind: 'ok' | 'error', text: string) => void;
-
-function CopyField({ label, value }: { label: string; value: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <div class="space-y-1">
-      <p class="text-[11px] font-medium uppercase tracking-[0.06em] text-subtle">{label}</p>
-      <div class="flex items-stretch gap-2">
-        <code class="min-w-0 flex-1 select-all break-all rounded-lg border border-line bg-sunken px-3 py-2 font-mono text-[12px] text-fg">{value}</code>
-        <Button
-          onClick={async () => {
-            await navigator.clipboard.writeText(value);
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1500);
-          }}
-        >
-          {copied ? 'Copied' : 'Copy'}
-        </Button>
-      </div>
-    </div>
-  );
-}
 
 /** The key is in memory only while this dialog is open; closing it drops it for good. */
 function KeyReveal({ k, onClose }: { k: NewKey; onClose: () => void }) {

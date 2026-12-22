@@ -65,10 +65,16 @@ admin.use('/email', requireOwner);
 admin.use('/email/*', requireOwner);
 admin.route('/email', emailAdmin);
 
+/** Also says who is signed in, so the dashboard only offers what that person can do. */
 admin.get('/pulse', async (c) => {
   const env = c.env;
-  const [rev, agents] = await Promise.all([env.DB.prepare(`SELECT v FROM meta WHERE k = 'rev'`).first<number>('v'), agentsWithSeen(c.get('ctx'))]);
-  return c.json({ ok: true, rev: rev ?? 0, now: iso(Date.now()), agents });
+  const ctx = c.get('ctx');
+  const [rev, agents, people] = await Promise.all([
+    env.DB.prepare(`SELECT v FROM meta WHERE k = 'rev'`).first<number>('v'),
+    agentsWithSeen(ctx),
+    ctx.team ? env.DB.prepare(`SELECT id, name FROM users`).all<{ id: string; name: string }>().then((r) => r.results) : [],
+  ]);
+  return c.json({ ok: true, rev: rev ?? 0, now: iso(Date.now()), agents, me: ctx.caller.user, owner: ctx.caller.owner, team: ctx.team, people });
 });
 
 admin.get('/snapshot', async (c) => {
@@ -167,7 +173,7 @@ admin.post('/reindex', requireOwner, async (c) => c.json({ ok: true, ...(await r
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
-admin.get('/aliases', async (c) => c.json({ ok: true, aliases: await listAliases(c.env.DB) }));
+admin.get('/aliases', requireOwner, async (c) => c.json({ ok: true, aliases: await listAliases(c.env.DB) }));
 
 /**
  * Add or change an alias for an organization, person, product or place:

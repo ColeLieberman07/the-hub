@@ -30,7 +30,7 @@ function AgentChip({ a, now }: { a: AgentInfo; now: number }) {
   );
 }
 
-export function TopBar({ agents, live, theme, onTheme, onLogout }: { agents: AgentInfo[]; live: LiveState; theme: 'dark' | 'light'; onTheme: () => void; onLogout: () => void }) {
+export function TopBar({ agents, live, theme, onTheme, onLogout, who }: { agents: AgentInfo[]; live: LiveState; theme: 'dark' | 'light'; onTheme: () => void; onLogout: () => void; who?: string }) {
   const now = useNow(5000);
   const status = LIVE_COPY[live];
   const visible = sortAgents(agents.filter((a) => a.agent !== 'dashboard'));
@@ -58,6 +58,11 @@ export function TopBar({ agents, live, theme, onTheme, onLogout }: { agents: Age
         </div>
 
         <div class="ml-auto flex shrink-0 items-center gap-1 border-l border-line pl-3 sm:ml-0">
+          {who && (
+            <span class="mr-1 max-w-[140px] truncate text-[12px] font-medium text-muted" title="Signed in as">
+              {who}
+            </span>
+          )}
           <button class="flex h-8 w-8 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-fg" onClick={onTheme} title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`} aria-label="Toggle theme">
             {theme === 'dark' ? <Icon.Sun /> : <Icon.Moon />}
           </button>

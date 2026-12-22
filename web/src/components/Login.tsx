@@ -18,7 +18,7 @@ export function Login({ onLogin, expired }: { onLogin: (key: string) => void; ex
       await createApi(k).pulse();
       onLogin(k);
     } catch (err) {
-      setError(err instanceof ApiError && err.status === 401 ? 'That key doesn’t match the dashboard key.' : err instanceof ApiError ? err.message : 'Could not reach the hub.');
+      setError(err instanceof ApiError && err.status === 401 ? 'That key isn’t valid. It may have been replaced, or your access was removed.' : err instanceof ApiError ? err.message : 'Could not reach the hub.');
     } finally {
       setBusy(false);
     }
@@ -39,7 +39,7 @@ export function Login({ onLogin, expired }: { onLogin: (key: string) => void; ex
           </div>
         </div>
         <label for="key" class="mb-1.5 block text-[12.5px] font-medium text-muted">
-          Dashboard key
+          Your key
         </label>
         <div class="relative">
           <Icon.Key size={15} class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-subtle" />
@@ -50,7 +50,7 @@ export function Login({ onLogin, expired }: { onLogin: (key: string) => void; ex
             autoFocus
             value={key}
             onInput={(e) => setKey((e.target as HTMLInputElement).value)}
-            placeholder="Paste your key"
+            placeholder="Dashboard key or personal key"
             class="h-10 w-full rounded-lg border border-line-strong bg-sunken pl-9 pr-3 font-mono text-[13px] text-fg placeholder:font-sans placeholder:text-subtle focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25"
           />
         </div>
@@ -58,7 +58,8 @@ export function Login({ onLogin, expired }: { onLogin: (key: string) => void; ex
         <Button type="submit" variant="primary" class="mt-5 h-10 w-full" disabled={busy || !key.trim()}>
           {busy ? 'Checking…' : 'Open dashboard'}
         </Button>
-        <p class="mt-4 text-center text-[11.5px] leading-relaxed text-subtle">The key is kept in this browser only. Set it with wrangler secret put DASHBOARD_KEY.</p>
+        <p class="mt-4 text-center text-[11.5px] leading-relaxed text-subtle">Owner: your dashboard key. Teammate: the personal key you got from your invite; if you lost it, ask the owner for a new login link. Kept in this browser only.
+        </p>
       </form>
     </div>
   );

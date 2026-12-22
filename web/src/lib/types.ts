@@ -44,6 +44,8 @@ export interface Memory {
   replaced_by: string | null;
   forgotten_at: string | null;
   forgotten_by: string | null;
+  /** Whose fact this is; only in team mode. */
+  user?: string;
 }
 
 export interface OpenClaim {
@@ -67,10 +69,46 @@ export interface Snapshot {
   claims: OpenClaim[];
 }
 
-export interface Pulse {
+/** Who is signed in. `team`: the database has team mode. */
+export interface Viewer {
+  me: string;
+  owner: boolean;
+  team: boolean;
+}
+
+export interface Pulse extends Viewer {
   rev: number;
   now: string;
   agents: AgentInfo[];
+  people: Array<{ id: string; name: string }>;
+}
+
+export interface Person {
+  id: string;
+  name: string;
+  role: 'owner' | 'member';
+  status: 'active' | 'removed';
+  created_at: string;
+}
+
+export interface Invite {
+  id: string;
+  for_user: string | null;
+  state: 'open' | 'used' | 'revoked' | 'expired';
+  used_by: string | null;
+  created_at: string;
+  expires_at: string;
+}
+
+export interface TeamState {
+  me: string;
+  owner: boolean;
+  people: Person[];
+  shares: Array<{ user: string; topic: string; shared_at: string }>;
+  /** The signed-in person's own topics. */
+  topics: Array<{ topic: string; items: number; facts: number; shared: boolean }>;
+  /** Empty for teammates. */
+  invites: Invite[];
 }
 
 export interface TargetDetail {
@@ -82,6 +120,8 @@ export interface TargetDetail {
   updated_at: string | null;
   advice: string;
   history: Action[];
+  /** Someone else's item in a topic they haven't shared: only state, who and when. */
+  private?: boolean;
   receipt?: string;
   outcome_unknown?: boolean;
   steps?: Array<{ step: string; state: TargetState; holder: string | null; expires_at: string | null; receipt: string | null }>;

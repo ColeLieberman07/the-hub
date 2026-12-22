@@ -141,6 +141,27 @@ export function Select({ value, onChange, label, options }: { value: string; onC
   );
 }
 
+export function CopyField({ label, value }: { label: string; value: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div class="space-y-1">
+      <p class="text-[11px] font-medium uppercase tracking-[0.06em] text-subtle">{label}</p>
+      <div class="flex items-stretch gap-2">
+        <code class="min-w-0 flex-1 select-all break-all rounded-lg border border-line bg-sunken px-3 py-2 font-mono text-[12px] text-fg">{value}</code>
+        <Button
+          onClick={async () => {
+            await navigator.clipboard.writeText(value);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          }}
+        >
+          {copied ? 'Copied' : 'Copy'}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function Mono({ children, class: className }: { children: ComponentChildren; class?: string }) {
   return <span class={cx('font-mono text-[12.5px] tracking-[-0.01em]', className)}>{children}</span>;
 }

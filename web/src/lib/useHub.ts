@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { ApiError, type Api } from './api';
-import { setAgentColors } from './agents';
+import { setAgentColors, setPeople } from './agents';
 import { localDayStart } from './format';
-import type { AgentInfo, Snapshot } from './types';
+import type { AgentInfo, Snapshot, Viewer } from './types';
 
 export type LiveState = 'connecting' | 'live' | 'reconnecting' | 'paused';
 
@@ -17,6 +17,7 @@ const POLL_MS = 3000;
 export function useHub(api: Api, onUnauthorized: () => void) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [agents, setAgents] = useState<AgentInfo[]>([]);
+  const [viewer, setViewer] = useState<Viewer | null>(null);
   const [live, setLive] = useState<LiveState>('connecting');
   const [error, setError] = useState<ApiError | null>(null);
   const [fresh, setFresh] = useState<{ actions: Set<number>; memories: Set<string> }>({ actions: new Set(), memories: new Set() });
@@ -63,7 +64,9 @@ export function useHub(api: Api, onUnauthorized: () => void) {
     try {
       const pulse = await api.pulse();
       setAgentColors(pulse.agents);
+      setPeople(pulse.people ?? []);
       setAgents(pulse.agents);
+      setViewer((v) => (v && v.me === pulse.me && v.owner === pulse.owner && v.team === pulse.team ? v : { me: pulse.me, owner: pulse.owner, team: pulse.team }));
       if (pulse.rev !== rev.current) await loadSnapshot();
       setLive('live');
       setError(null);
@@ -94,5 +97,5 @@ export function useHub(api: Api, onUnauthorized: () => void) {
     }
   }, [loadSnapshot, handleError]);
 
-  return { snapshot, agents, live, error, fresh, refresh };
+  return { snapshot, agents, viewer, live, error, fresh, refresh };
 }

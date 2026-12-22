@@ -170,7 +170,7 @@ Nothing in between, except `claim` before an irreversible action (and `remember`
 
 ### Same entity, same item
 
-- **Entity aliases:** the entity part of every target is canonicalized on `check`, `claim` and `log`. Legal suffixes are stripped (`-inc`, `-ltd`, …), then the `entity_aliases` table is applied (`coke-canada` → `coca-cola`, `bank-of-montreal` → `bmo`, …). Each alias has a kind: organization, person, product, place or other. Manage aliases with `GET/PUT /api/admin/aliases` (`{alias, canonical, kind}`) and `DELETE /api/admin/aliases/<alias>`.
+- **Entity aliases:** the entity part of every target is canonicalized on `check`, `claim` and `log`. Legal suffixes are stripped (`-inc`, `-ltd`, …), then the `entity_aliases` table is applied (`coke-canada` → `coca-cola`, `bank-of-montreal` → `bmo`, …). Each alias has a kind: organization, person, product, place or other. The hub owner manages aliases with `GET/PUT /api/admin/aliases` (`{alias, canonical, kind}`) and `DELETE /api/admin/aliases/<alias>`.
 - **Links:** `url` (or the first URL in `note`) is normalized for any kind of item: host without www, no fragment, no tracking parameters (utm_*, ref, fbclid, gclid, …), and remaining parameters sorted. Hosts with many URL shapes for one page collapse to their ID: Amazon products (ASIN), YouTube videos, arXiv papers and LinkedIn jobs. If another item with the same verb already has that link, the hub uses the existing target, so `buy:amazon:x` and `buy:amazon:y` pointing at one product page are the same item.
 
 ## Architecture
@@ -315,7 +315,7 @@ Read tools accept `GET` with query parameters as well as `POST`. Add `?format=te
 
 ## Team mode
 
-One hub, one team. The owner signs in with `DASHBOARD_KEY`; teammates join through an invite. The API is complete; the dashboard views for it are not built yet.
+One hub, one team. The owner signs in with `DASHBOARD_KEY`; teammates join through an invite. The dashboard has a **Team** tab (people, invites, what you share); opening an invite link shows the join page, and teammates sign in with the personal key it gives them. Teammates see no Connections tab.
 
 - **Private by default.** What a person's agents record is visible only to that person until they share the topic. Sharing is per person and per topic, and unsharing works from the next read. Items without a topic can't be shared. The owner has no special view into private work.
 - **Duplicates are blocked across the whole team.** For a private item an agent learns only that it is done or held, by whom and when. Note, topic, receipt, contact, link and any other item name stay hidden. Stages (`found`, `shortlisted`, `dismissed`) are personal.

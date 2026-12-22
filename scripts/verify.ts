@@ -36,6 +36,12 @@ section('Auth');
   ok('agent key cannot use the dashboard API → 401', adm.status === 401);
 }
 
+section('Dashboard: who is signed in');
+{
+  const p = await admin('/pulse');
+  ok('pulse says it is the owner, and whether team mode is set up', p.body.me === 'owner' && p.body.owner === true && typeof p.body.team === 'boolean' && Array.isArray(p.body.people), p.body);
+}
+
 section('remember / recall / forget');
 let firstId = '';
 {
