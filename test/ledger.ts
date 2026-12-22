@@ -134,6 +134,32 @@ section('Steps');
   ok('a malformed step → 400', (await claim(C, t, { step: 'Reminder 2' })).status === 400);
 }
 
+section('Reopening and releasing one step (dashboard)');
+{
+  const t = T('step-admin');
+  const path = `/target/${encodeURIComponent(t)}`;
+  const steps = async () => Object.fromEntries(((await state(t)).steps ?? []).map((s: any) => [s.step, s]));
+  await log(C, t, 'done', { receipt: 'base-1' });
+  await log(C, t, 'done', { step: 'one', receipt: 'one-1' });
+  await log(C, t, 'done', { step: 'two', receipt: 'two-1' });
+
+  const re = await admin(`${path}/reopen`, 'POST', { step: 'one' });
+  ok('reopen a done step → reopened event for that step', re.status === 200 && re.body.event.status === 'reopened' && re.body.event.step === 'one', re.body);
+  const s = await steps();
+  ok('only that step is free; the item and the other step stay done', s.one.state === 'reopened' && s.one.receipt === null && s.two.state === 'done' && s.two.receipt === 'two-1' && (await state(t)).receipt === 'base-1' && (await claim(G, t)).body.result.reason === 'done' && (await claim(G, t, { step: 'two' })).body.result.reason === 'done', s);
+  const c = await claim(G, t, { step: 'one' });
+  ok('the reopened step can be claimed, with no unknown outcome', c.body.result.claimed === true && c.body.result.outcome_unknown === undefined, c.body);
+  ok('reopen a step that is not done → 409', (await admin(`${path}/reopen`, 'POST', { step: 'one' })).status === 409);
+
+  const rel = await admin(`${path}/release`, 'POST', { step: 'one' });
+  ok('release a held step → released event for that step', rel.status === 200 && rel.body.event.status === 'released' && rel.body.event.step === 'one' && rel.body.event.note.includes('chatgpt'), rel.body);
+  ok('the item and the other step are still done', (await state(t)).state === 'done' && (await steps()).two.state === 'done');
+  const next = await claim(N, t, { step: 'one' });
+  ok('the next agent can claim it and is told to verify first', next.body.result.claimed === true && next.body.result.outcome_unknown === true, next.body);
+  await admin(`${path}/release`, 'POST', { step: 'one' });
+  ok('release a step nobody holds → 409; a done step → 409', (await admin(`${path}/release`, 'POST', { step: 'one' })).status === 409 && (await admin(`${path}/release`, 'POST', { step: 'two' })).status === 409);
+}
+
 section('Counting blocked duplicates');
 {
   const t = T('count');
