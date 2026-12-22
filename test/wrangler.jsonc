@@ -1,0 +1,19 @@
+{
+  // Throwaway local Worker for `npm test`: same code, own empty database, no
+  // Workers AI or Vectorize (both always go to the network), roomy rate limits.
+  "name": "the-hub-test",
+  "main": "../src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "../dist/web",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/mcp", "/mcp/*", "/openapi.json", "/health", "/oauth/*"]
+  },
+  "d1_databases": [{ "binding": "DB", "database_name": "the-hub-test", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "../migrations" }],
+  "ratelimits": [
+    { "name": "RL_ALL", "namespace_id": "9801", "simple": { "limit": 100000, "period": 60 } },
+    { "name": "RL_WRITE", "namespace_id": "9802", "simple": { "limit": 100000, "period": 60 } }
+  ]
+}

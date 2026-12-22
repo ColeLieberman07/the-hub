@@ -9,6 +9,9 @@
     "db:migrate:local": "wrangler d1 migrations apply the-hub --local",
     "db:migrate": "wrangler d1 migrations apply the-hub --remote",
     "deploy": "npm run typecheck && npm run build:web && wrangler deploy",
+    "test": "npm run build:web && node test/run.ts",
+    "db:backup": "node scripts/db.ts backup",
+    "db:rollback": "node scripts/db.ts rollback",
     "verify": "node scripts/verify.ts",
     "seed": "node scripts/seed.ts"
   },

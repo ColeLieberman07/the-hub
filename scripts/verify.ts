@@ -404,6 +404,8 @@ section('Email capture (no mailbox access, no writes)');
   const noState = await fetch(`${BASE}/oauth/callback/outlook`, { redirect: 'manual' });
   ok('OAuth callback without state → refused', noState.status === 302 && (noState.headers.get('location') ?? '').includes('email_error'));
   ok('sync / auto / disconnect on unknown connection → 404', (await admin('/email/gmail:nope/sync', 'POST')).status === 404 && (await admin('/email/gmail:nope/auto', 'PUT', { auto: true })).status === 404 && (await admin('/email/gmail:nope', 'DELETE')).status === 404);
+  if (process.env.HUB_NO_AI) console.log('  - skipped: 3 preview checks need Workers AI (npm test -- --ai verify)');
+  else {
   const pv = await admin('/email/preview', 'POST', {
     messages: [
       { from: 'Northwind Careers <no-reply@careers.northwind-test.com>', subject: 'Thank you for applying: Backend Developer Intern', preview: 'We have received your application for the Backend Developer Intern position.' },
@@ -415,6 +417,7 @@ section('Email capture (no mailbox access, no writes)');
   ok('preview: sign-in code email never reaches the model', r[1]?.skipped === true && r[1]?.extraction === null, r[1]);
   ok('preview: application confirmation recognised (Workers AI)', r[0]?.extraction?.category === 'application' && r[0]?.domain === 'northwind-test.com', r[0]);
   ok('preview: promotion ignored', r[2]?.extraction === null, r[2]);
+  }
 }
 
 section('Cleanup');

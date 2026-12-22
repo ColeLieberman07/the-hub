@@ -11,7 +11,7 @@ export interface Keys {
   HUB_KEY_N8N: string;
   DASHBOARD_KEY: string;
 }
-export const keys: Keys = JSON.parse(readFileSync(new URL('../.keys.local.json', import.meta.url), 'utf8'));
+export const keys: Keys = JSON.parse(readFileSync(process.env.HUB_KEYS_FILE ?? new URL('../.keys.local.json', import.meta.url), 'utf8'));
 
 export interface Res {
   status: number;
