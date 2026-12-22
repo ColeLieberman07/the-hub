@@ -6,8 +6,13 @@
  *  - links: a normalized url_key lets an item logged as
  *    book:air-canada:yyz-sfo-mar14 be recognized when another agent calls it
  *    book:aircanada:toronto-sf-march-14 with the same booking page, listing,
- *    product page, profile or article.
+ *    product page, profile or article;
+ *  - contacts: an email:* item for a person already contacted keeps the name it
+ *    was first recorded under. This is only the friendly path: two agents
+ *    racing under different names are stopped by the ledger (core/ledger.ts).
  */
+
+import { normalizeContact } from './ledger';
 
 export const ENTITY_KINDS = ['organization', 'person', 'product', 'place', 'other'] as const;
 export type EntityKind = (typeof ENTITY_KINDS)[number];
@@ -115,6 +120,8 @@ export interface ResolvedTarget {
   entity_alias?: { from: string; to: string };
   /** Set when an existing item with the same link was found. */
   matched_url?: { url_key: string; existing_target: string };
+  /** Set when this person was already emailed (or is being emailed) under another item name. */
+  matched_contact?: { contact: string; existing_target: string };
   url: string | null;
   url_key: string | null;
 }
@@ -124,7 +131,7 @@ export interface ResolvedTarget {
  * known (explicit or found in the note), reuse the existing item already
  * recorded for that link with the same verb.
  */
-export async function resolveTarget(db: D1Database, target: string, opts: { url?: string | null; note?: string | null } = {}): Promise<ResolvedTarget> {
+export async function resolveTarget(db: D1Database, target: string, opts: { url?: string | null; note?: string | null; contact?: string | null } = {}): Promise<ResolvedTarget> {
   return (await resolveTargets(db, [{ target, ...opts }]))[0]!;
 }
 
@@ -132,12 +139,13 @@ export async function resolveTarget(db: D1Database, target: string, opts: { url?
  * Resolve many targets in ONE database round trip: per item, one alias lookup
  * and (if it has a link) one lookup of items already recorded under that link.
  */
-export async function resolveTargets(db: D1Database, items: Array<{ target: string; url?: string | null; note?: string | null }>): Promise<ResolvedTarget[]> {
+export async function resolveTargets(db: D1Database, items: Array<{ target: string; url?: string | null; note?: string | null; contact?: string | null }>): Promise<ResolvedTarget[]> {
   const plans = items.map((it) => {
     const [verb, entity, item] = it.target.split(':') as [string, string, string];
     const url = it.url?.trim() || extractUrl(it.note);
     const key = urlKey(url);
-    return { it, verb, entity, item, stripped: entity.replace(LEGAL_SUFFIX, ''), url: url && key ? url : null, key: url && key ? key : null };
+    const contact = verb === 'email' ? normalizeContact(it.contact) : null;
+    return { it, contact, verb, entity, item, stripped: entity.replace(LEGAL_SUFFIX, ''), url: url && key ? url : null, key: url && key ? key : null };
   });
   const stmts: D1PreparedStatement[] = [];
   for (const p of plans) {
@@ -145,8 +153,13 @@ export async function resolveTargets(db: D1Database, items: Array<{ target: stri
     if (p.key) {
       stmts.push(
         db
-          .prepare(`SELECT target FROM actions WHERE url_key = ?1 AND target LIKE ?2 GROUP BY target ORDER BY MAX(id) DESC LIMIT 10`)
+          .prepare(`SELECT target FROM actions WHERE url_key = ?1 AND target LIKE ?2 AND status <> 'refused' GROUP BY target ORDER BY MAX(id) DESC LIMIT 10`)
           .bind(p.key, `${p.verb}:%`),
+      );
+    }
+    if (p.contact) {
+      stmts.push(
+        db.prepare(`SELECT target FROM ledger WHERE contact = ?1 AND target LIKE 'email:%' ORDER BY state IN ('done','in_progress') DESC, id DESC LIMIT 10`).bind(p.contact),
       );
     }
   }
@@ -154,6 +167,7 @@ export async function resolveTargets(db: D1Database, items: Array<{ target: stri
   let i = 0;
   /** Links seen earlier in this same list (verb-scoped), for items not yet in the database. */
   const inCall = new Map<string, string>();
+  const contactsInCall = new Map<string, string>();
   return plans.map((p) => {
     const aliases = results[i++]!.results as Array<{ alias: string; canonical: string }>;
     const canonical = aliases.find((r) => r.alias === p.entity)?.canonical ?? aliases.find((r) => r.alias === p.stripped)?.canonical ?? p.stripped;
@@ -173,6 +187,14 @@ export async function resolveTargets(db: D1Database, items: Array<{ target: stri
       }
       if (!inCall.has(`${p.verb}|${p.key}`)) inCall.set(`${p.verb}|${p.key}`, out.target);
     }
+    if (p.contact) {
+      const existing = (results[i++]!.results as Array<{ target: string }>)[0]?.target ?? contactsInCall.get(p.contact);
+      if (existing && existing !== out.target) {
+        out.target = existing;
+        out.matched_contact = { contact: p.contact, existing_target: existing };
+      }
+      if (!contactsInCall.has(p.contact)) contactsInCall.set(p.contact, out.target);
+    }
     return out;
   });
 }
@@ -182,5 +204,6 @@ export function describeResolution(r: ResolvedTarget): string | null {
   const parts: string[] = [];
   if (r.entity_alias) parts.push(`entity "${r.entity_alias.from}" normalized to "${r.entity_alias.to}"`);
   if (r.matched_url) parts.push(`same link as existing item ${r.matched_url.existing_target}`);
+  if (r.matched_contact) parts.push(`${r.matched_contact.contact} is already recorded as ${r.matched_contact.existing_target}`);
   return parts.length ? `NOTE: used ${r.target} (${parts.join('; ')}). Use this target from now on.` : null;
 }

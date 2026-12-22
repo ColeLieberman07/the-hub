@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { AGENT_NAME, generateKey, importEnvKeys, keyColumns, PALETTE, pickColor, RESERVED_AGENTS, sha256Hex, type AgentRow } from '../auth/keys';
 import { HubError } from '../core/errors';
+import { DUPLICATE } from '../core/ledger';
 import { bumpRev, iso } from '../core/util';
 import type { Env, HubContext } from '../env';
 
@@ -37,7 +38,7 @@ export async function listAgents(env: Env): Promise<AgentView[]> {
   const { results } = await env.DB.prepare(
     `SELECT a.*, s.last_seen_at, s.last_tool,
             (SELECT COUNT(*) FROM actions x WHERE x.agent = a.name AND x.status = 'found') AS items_found,
-            (SELECT COUNT(*) FROM actions x WHERE x.agent = a.name AND x.status = 'refused') AS duplicates_blocked,
+            (SELECT COUNT(*) FROM actions x WHERE x.agent = a.name AND ${DUPLICATE}) AS duplicates_blocked,
             (SELECT COUNT(*) FROM memories m WHERE m.source_agent = a.name) AS memories_saved
        FROM agents a LEFT JOIN agent_seen s ON s.agent = a.name
       ORDER BY a.status ASC, a.created_at ASC`,

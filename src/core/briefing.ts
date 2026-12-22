@@ -1,5 +1,5 @@
 import type { HubContext } from '../env';
-import { stateOf, type ClaimRow, type TargetState } from './actions';
+import { openClaimsStatement, stateOf, type ClaimRow, type OpenClaimRow, type TargetState } from './actions';
 import { toView, type MemoryRow, type MemoryView } from './memory';
 import { clip, iso, normalizeTopic, relative } from './util';
 
@@ -48,7 +48,7 @@ export interface BriefingResult {
   preferences: BriefFact[];
   deadlines: BriefFact[];
   facts: BriefFact[];
-  holds: Array<{ target: string; agent: string; state: string; expires_at: string }>;
+  holds: Array<{ target: string; agent: string; state: string; expires_at: string; step?: string }>;
   /** topic given: every item of that topic; otherwise items touched in the last 30 days. */
   items: BriefItem[];
   /** topic given: item counts of the other topics. */
@@ -93,7 +93,7 @@ export async function briefing(ctx: HubContext, rawTopic?: string): Promise<Brie
             .prepare(`SELECT ${MEMORY_COLUMNS} FROM memories WHERE active = 1 AND topic = ?1 AND kind NOT IN ('preference','deadline','decision') ORDER BY created_at DESC LIMIT ?2`)
             .bind(topic, MAX_FACTS)
         : db.prepare(`SELECT ${MEMORY_COLUMNS} FROM memories WHERE active = 1 AND kind NOT IN ('preference','deadline') ORDER BY created_at DESC LIMIT ?1`).bind(MAX_FACTS),
-      db.prepare(`SELECT * FROM claims WHERE state IN ('claimed','in_progress') AND expires_at > ?1 ORDER BY expires_at ASC LIMIT 100`).bind(now),
+      openClaimsStatement(db, now),
       itemsQuery,
       topic
         ? db.prepare(`SELECT COALESCE(topic, '(none)') AS topic, COUNT(*) AS items FROM claims WHERE topic IS NOT ?1 GROUP BY topic ORDER BY items DESC`).bind(topic)
@@ -117,7 +117,7 @@ export async function briefing(ctx: HubContext, rawTopic?: string): Promise<Brie
     MemoryRow[],
     MemoryRow[],
     MemoryRow[],
-    ClaimRow[],
+    OpenClaimRow[],
     ItemRow[],
     Array<{ topic: string; items: number }>,
     MemoryRow[],
@@ -147,7 +147,9 @@ export async function briefing(ctx: HubContext, rawTopic?: string): Promise<Brie
     deadlines: deadlines.map((r) => brief(toView(r))),
     facts: facts.map((m) => brief(m, true)),
     // Holds in the focused topic already appear under open work.
-    holds: holds.filter((c) => !openTargets.has(c.target)).map((c) => ({ target: c.target, agent: c.holder_agent ?? '?', state: c.state, expires_at: iso(c.expires_at)! })),
+    holds: holds
+      .filter((c) => c.step || !openTargets.has(c.target))
+      .map((c) => ({ target: c.target, agent: c.holder_agent ?? '?', state: c.state, expires_at: iso(c.expires_at)!, ...(c.step ? { step: c.step } : {}) })),
     items: items.filter((r) => !openTargets.has(r.target)).map((r) => ({
       target: r.target,
       state: stateOf(r as unknown as ClaimRow, now),
@@ -183,7 +185,7 @@ export function renderBriefing(b: BriefingResult, now: number): string {
   if (b.deadlines.length) lines.push('DEADLINES:', ...b.deadlines.map((m) => `- ${m.fact} [${m.id}]`));
   if (b.facts.length) lines.push('FACTS:', ...b.facts.map((m) => `- ${m.fact}${m.kind ? ` {${m.kind}}` : ''} [${m.id}]`));
   if (b.holds.length) {
-    lines.push('HOLDS (hands off unless yours):', ...b.holds.map((c) => `- ${c.target} ${c.agent} ${c.state} until ${relative(Date.parse(c.expires_at), now)}`));
+    lines.push('HOLDS (hands off unless yours):', ...b.holds.map((c) => `- ${c.target}${c.step ? `#${c.step}` : ''} ${c.agent} ${c.state} until ${relative(Date.parse(c.expires_at), now)}`));
   }
 
   lines.push(`KNOWN ${b.topic ?? `last ${ITEM_WINDOW_DAYS}d`} (${b.items.length}): done/dismissed/found = never new · shortlisted = may return · in_progress/claimed = hands off`);

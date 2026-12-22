@@ -4,6 +4,7 @@ import { emailAdmin } from '../email/routes';
 import { importEnvKeys } from '../auth/keys';
 import { ACTION_COLUMNS, check, deleteAction, forceRelease, openClaims, reopen, targetHistory, toActionView, type ActionRow } from '../core/actions';
 import { HubError } from '../core/errors';
+import { DUPLICATE } from '../core/ledger';
 import { forget, memoryChain, reindexAll, toView, type MemoryRow } from '../core/memory';
 import { assertTarget } from '../core/targets';
 import { ENTITY_KINDS, listAliases, type EntityKind } from '../core/resolve';
@@ -72,8 +73,8 @@ admin.get('/snapshot', async (c) => {
     env.DB.prepare(
       `SELECT (SELECT COUNT(*) FROM memories WHERE active = 1) AS memories,
               (SELECT COUNT(*) FROM actions WHERE created_at >= ?1) AS actions_today,
-              (SELECT COUNT(*) FROM actions WHERE status = 'refused') AS duplicates_blocked,
-              (SELECT COUNT(*) FROM actions WHERE status = 'refused' AND created_at >= ?1) AS duplicates_blocked_today`,
+              (SELECT COUNT(*) FROM actions WHERE ${DUPLICATE}) AS duplicates_blocked,
+              (SELECT COUNT(*) FROM actions WHERE ${DUPLICATE} AND created_at >= ?1) AS duplicates_blocked_today`,
     )
       .bind(dayStart)
       .first<Record<string, number>>(),
@@ -91,6 +92,7 @@ admin.get('/snapshot', async (c) => {
       target: cl.target,
       agent: cl.holder_agent,
       state: cl.state,
+      ...(cl.step ? { step: cl.step } : {}),
       topic: cl.topic,
       source_key: cl.holder_key,
       claimed_at: iso(cl.claimed_at),
@@ -107,13 +109,14 @@ admin.get('/target/:target', async (c) => {
 });
 
 admin.post('/target/:target/release', async (c) => {
-  const event = await forceRelease(c.get('ctx'), assertTarget(decodeURIComponent(c.req.param('target'))));
+  const body = (await c.req.json().catch(() => ({}))) as { step?: string };
+  const event = await forceRelease(c.get('ctx'), assertTarget(decodeURIComponent(c.req.param('target'))), body?.step);
   return c.json({ ok: true, event });
 });
 
 admin.post('/target/:target/reopen', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as { note?: string };
-  const event = await reopen(c.get('ctx'), assertTarget(decodeURIComponent(c.req.param('target'))), body.note);
+  const body = (await c.req.json().catch(() => ({}))) as { note?: string; step?: string };
+  const event = await reopen(c.get('ctx'), assertTarget(decodeURIComponent(c.req.param('target'))), body.note, body.step);
   return c.json({ ok: true, event });
 });
 
@@ -200,6 +203,7 @@ admin.post('/purge', async (c) => {
     db.prepare(`DELETE FROM claims WHERE ?1 IS NOT NULL AND target LIKE ?1`).bind(pattern),
     db.prepare(`UPDATE memories SET replaces_id = NULL, replaced_by = NULL WHERE ?1 IS NOT NULL AND topic = ?1`).bind(topic ?? null),
     db.prepare(`DELETE FROM memories WHERE ?1 IS NOT NULL AND topic = ?1`).bind(topic ?? null),
+    db.prepare(`DELETE FROM ledger WHERE ?1 IS NOT NULL AND target LIKE ?1`).bind(pattern),
     bumpRev(db),
   ]);
   if (ids.length && c.env.VECTORS) c.executionCtx.waitUntil(c.env.VECTORS.deleteByIds(ids).catch(() => undefined));

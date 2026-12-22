@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { HubContext } from '../env';
 import {
+  alreadyDoneText,
   check,
   claim,
   DEFAULT_IN_PROGRESS_MINUTES,
@@ -77,13 +78,31 @@ const itemUrl = z
       'even when another agent named it differently.',
   );
 
+const step = z
+  .string()
+  .max(40)
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'must be lowercase letters/digits joined by hyphens, like "reminder-2"')
+  .describe('Only for a deliberate repeat of an item that is already done, e.g. "reminder-2" or "follow-up-1". Omit it for a first attempt and for retries. Use the same step in claim and log.');
+
+const contact = z
+  .string()
+  .trim()
+  .max(254)
+  .regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/, 'must be one email address')
+  .describe('email:* items: the email address of the person being contacted. Always pass it when you know it: it stops two agents emailing the same person under different item names.');
+
+const receipt = z
+  .string()
+  .max(500)
+  .describe('Proof of a finished action, for status done: the sent-message id, booking reference, order number or confirmation link. Shown to any agent that tries the same action again. Never card or ID numbers.');
+
 /** Validate format, then canonicalize entity alias and link. */
-async function resolve(ctx: HubContext, raw: string, url?: string, note?: string): Promise<ResolvedTarget> {
-  return resolveTarget(ctx.env.DB, assertTarget(raw), { url, note });
+async function resolve(ctx: HubContext, raw: string, url?: string, note?: string, person?: string): Promise<ResolvedTarget> {
+  return resolveTarget(ctx.env.DB, assertTarget(raw), { url, note, contact: person });
 }
 
 function withResolution<T extends Record<string, unknown>>(data: T, r: ResolvedTarget): T & { resolution?: Omit<ResolvedTarget, 'url_key'> } {
-  if (!r.entity_alias && !r.matched_url) return data;
+  if (!r.entity_alias && !r.matched_url && !r.matched_contact) return data;
   const { url_key: _k, ...rest } = r;
   return { ...data, resolution: rest };
 }
@@ -102,7 +121,8 @@ function memLine(m: MemoryView, now: number): string {
 function actionLine(a: ActionView, now: number): string {
   const note = a.note ? ` "${clip(a.note, 100)}"` : '';
   const topic = a.topic ? ` [${a.topic}]` : '';
-  return `- #${a.id} ${a.status.toUpperCase().padEnd(11)} ${a.target}${topic}: ${a.agent}, ${relative(Date.parse(a.created_at), now)}${note}`;
+  const proof = a.receipt ? ` receipt: ${clip(a.receipt, 100)}` : '';
+  return `- #${a.id} ${a.status.toUpperCase().padEnd(11)} ${a.target}${a.step ? `#${a.step}` : ''}${topic}: ${a.agent}, ${relative(Date.parse(a.created_at), now)}${note}${proof}`;
 }
 
 function warningLines(warnings: Array<{ message: string; similar?: Array<{ id: string; fact: string; similarity: number }> }>): string[] {
@@ -228,6 +248,9 @@ export const tools = [
       const lines = [`${r.target}: ${r.state.toUpperCase()}${r.holder ? ` (${r.holder})` : ''}. ${r.advice}`];
       const note = describeResolution(res);
       if (note) lines.unshift(note);
+      if (r.receipt) lines.push(`Receipt: ${r.receipt}`);
+      if (r.outcome_unknown) lines.push('OUTCOME UNKNOWN: an earlier attempt never logged a result. Verify whether it happened before acting.');
+      if (r.steps) lines.push(...r.steps.map((s) => `Step ${s.step}: ${s.state.toUpperCase()}${s.holder ? ` (${s.holder})` : ''}${s.receipt ? ` receipt: ${s.receipt}` : ''}`));
       if (r.topic) lines.push(`Topic: ${r.topic}`);
       if (r.history.length) lines.push('History (newest first):', ...r.history.map((a) => actionLine(a, ctx.now)));
       return { data: withResolution(r as unknown as Record<string, unknown>, res), text: lines.join('\n') };
@@ -242,24 +265,31 @@ export const tools = [
       'post) so no other agent does the same thing. ' +
       'Atomic: if two agents claim at once, exactly one wins. If the response says REFUSED, another agent is on it or already finished it: ' +
       'stop and do not perform the action. Claims expire after ttl_minutes (default 30) if no outcome is logged; claiming a target you ' +
-      'already hold renews it. When finished, call log with done or failed (or in_progress for longer work). Your identity comes from your API key.',
+      'already hold renews it. ' +
+      'If outcome_unknown is true, you hold the item but an earlier attempt (maybe your own, timed out) never logged a result: VERIFY BEFORE ' +
+      'ACTING. Look in the sent folder, booking page or order history first; if it already happened, do not repeat it, log done with the receipt; ' +
+      'if you cannot tell, ask the user. "ALREADY DONE" comes with the receipt of the first time. ' +
+      'For emails pass contact. When finished, call log with done and a receipt, or failed (or in_progress for longer work). Your identity comes from your API key.',
     input: z.object({
       target,
       ttl_minutes: z.number().int().min(MIN_TTL_MINUTES).max(MAX_TTL_MINUTES).optional().describe(`How long to hold it, ${MIN_TTL_MINUTES}-${MAX_TTL_MINUTES}. Default ${DEFAULT_TTL_MINUTES}.`),
       note: z.string().max(280).optional().describe('What you are about to do, e.g. "booking economy, aisle seat, refundable fare".'),
       topic: topic.optional(),
       url: itemUrl.optional(),
+      step: step.optional(),
+      contact: contact.optional(),
     }),
     readOnly: false,
     example: { target: TARGET_EXAMPLE, ttl_minutes: 30, note: 'Booking economy, aisle seat, refundable fare', topic: 'travel' },
     async run(ctx, input) {
-      const res = await resolve(ctx, input.target, input.url, input.note);
+      const res = await resolve(ctx, input.target, input.url, input.note, input.contact);
       const r = await claim(ctx, { ...input, target: res.target, url: res.url, url_key: res.url_key });
       const text = [
         describeResolution(res),
         r.claimed
-          ? `CLAIMED ${r.target}${r.renewed ? ' (renewed)' : ''} until ${r.expires_at}.${r.took_over_from ? ` Took over an expired claim from ${r.took_over_from}.` : ''} ${r.advice}`
+          ? `CLAIMED ${r.target}${r.step ? ` step ${r.step}` : ''}${r.renewed ? ' (renewed)' : ''} until ${r.expires_at}.${r.took_over_from ? ` Took over an expired claim from ${r.took_over_from}.` : ''} ${r.advice}`
           : `REFUSED ${r.target}: ${r.advice}`,
+        r.already_done ? alreadyDoneText(r.already_done, ctx.now) : null,
       ]
         .filter(Boolean)
         .join('\n');
@@ -276,7 +306,9 @@ export const tools = [
       'Stages: found (presented to the user), shortlisted (the user wants to keep it), in_progress (being worked on; holds it from other ' +
       'agents), done (completed: applied, booked, sent, bought, published, built, written), failed (say why in note), dismissed (the user ' +
       'rejected it), released (giving up your hold). Log automatically and silently. Put key details (or what is left to do) in note, the ' +
-      'link in url, and a topic (the project name for project work). "already found by <agent>" in the response means a duplicate.',
+      'link in url, and a topic (the project name for project work). "already found by <agent>" in the response means a duplicate. ' +
+      'After an irreversible action, log done with a receipt (sent-message id, booking reference, order number). done is final: it can\'t be ' +
+      'released, failed or redone. "ALREADY DONE" means it was done before; the first receipt is shown.',
     input: z.object({
       target,
       status: z.enum(LOG_STATUSES).describe('found | shortlisted | in_progress | done | failed | dismissed | released'),
@@ -294,17 +326,20 @@ export const tools = [
         .max(MAX_IN_PROGRESS_MINUTES)
         .optional()
         .describe(`in_progress only: how long to hold the item, default ${DEFAULT_IN_PROGRESS_MINUTES} (24h), max ${MAX_IN_PROGRESS_MINUTES} (7 days).`),
+      receipt: receipt.optional(),
+      step: step.optional(),
+      contact: contact.optional(),
     }),
     readOnly: false,
     example: { target: TARGET_EXAMPLE, status: 'found', note: 'AC 755, C$412 refundable, aisle available', topic: 'travel', url: 'https://www.aircanada.com/booking/yyz-sfo' },
     async run(ctx, input) {
-      const res = await resolve(ctx, input.target, input.url, input.note);
+      const res = await resolve(ctx, input.target, input.url, input.note, input.contact);
       const r = await log(ctx, { ...input, target: res.target, url: res.url, url_key: res.url_key });
       const dup = r.already_found;
       const head = dup
-        ? `ALREADY ${(dup.stage === 'done' || dup.stage === 'found') && (r.status === 'found' || r.status === 'done') ? 'FOUND' : dup.stage.toUpperCase().replace('_', ' ')} by ${dup.by} ${dup.ago}: ${r.target}${dup.note ? ` ("${clip(dup.note, 100)}")` : ''}. Recorded again as event #${r.event_id}${r.state !== r.status ? `; the item stays ${r.state.toUpperCase()}` : ''}.`
+        ? `ALREADY ${(dup.stage === 'done' || dup.stage === 'found') && (r.status === 'found' || r.status === 'done') ? 'FOUND' : dup.stage.toUpperCase().replace('_', ' ')} by ${dup.by} ${dup.ago}: ${r.target}${dup.note ? ` ("${clip(dup.note, 100)}")` : ''}. ${r.already_done ? 'Not done again; the repeat is' : 'Recorded again as'} event #${r.event_id}${r.state !== r.status ? `; the item stays ${r.state.toUpperCase()}` : ''}.`
         : `Logged ${r.status.toUpperCase().replace('_', ' ')} for ${r.target} (event #${r.event_id})${r.expires_at ? `, held until ${r.expires_at}` : ''}.`;
-      const text = [describeResolution(res), head, ...warningLines(r.warnings.filter((w) => w.code !== 'already_found'))].filter(Boolean).join('\n');
+      const text = [describeResolution(res), head, r.already_done ? alreadyDoneText(r.already_done, ctx.now) : null, ...warningLines(r.warnings.filter((w) => w.code !== 'already_found'))].filter(Boolean).join('\n');
       return { data: withResolution(r as unknown as Record<string, unknown>, res), text };
     },
   }),
@@ -330,6 +365,9 @@ export const tools = [
             topic: topic.optional(),
             url: itemUrl.optional(),
             ttl_minutes: z.number().int().min(MIN_TTL_MINUTES).max(MAX_IN_PROGRESS_MINUTES).optional().describe('in_progress only.'),
+            receipt: receipt.optional(),
+            step: step.optional(),
+            contact: contact.optional(),
           }),
         )
         .min(1)
@@ -346,7 +384,7 @@ export const tools = [
     },
     async run(ctx, input) {
       const items = input.items.map((it) => ({ ...it, target: assertTarget(it.target), topic: it.topic ?? input.topic }));
-      const resolved = await resolveTargets(ctx.env.DB, items.map((it) => ({ target: it.target, url: it.url, note: it.note })));
+      const resolved = await resolveTargets(ctx.env.DB, items.map((it) => ({ target: it.target, url: it.url, note: it.note, contact: it.contact })));
       const out = await logMany(
         ctx,
         items.map((it, i) => ({ ...it, target: resolved[i]!.target, url: resolved[i]!.url, url_key: resolved[i]!.url_key })),
@@ -364,7 +402,9 @@ export const tools = [
         const r = o.result;
         const dup = r.already_found;
         lines.push(
-          dup
+          r.already_done
+            ? `${alreadyDoneText(r.already_done, ctx.now)} (${r.target}${renamed})`
+            : dup
             ? `ALREADY ${dup.stage.toUpperCase().replace('_', ' ')} by ${dup.by} ${dup.ago}: ${r.target}${renamed}${r.state !== r.status ? ` (stays ${r.state})` : ''}`
             : `${r.status.toUpperCase().replace('_', ' ')} ${r.target}${renamed}${r.expires_at ? ` until ${r.expires_at}` : ''}`,
         );
@@ -376,7 +416,7 @@ export const tools = [
         items: out.map((o, i) => {
           const base = o.ok ? { ok: true, ...o.result } : o;
           const res = resolved[i]!;
-          return res.entity_alias || res.matched_url ? { ...base, requested: res.requested } : base;
+          return res.entity_alias || res.matched_url || res.matched_contact ? { ...base, requested: res.requested } : base;
         }),
       };
       return { data, text: lines.join('\n') };

@@ -1,6 +1,7 @@
 import type { Caller, HubContext } from '../env';
 import { HubError } from './errors';
-import { bumpRev, iso, normalizeTopic, relative, token } from './util';
+import { ATTACH_RECEIPT, AUTO_CLAIM, BLOCKER, event, EXPIRE, HEAL, intent, intentKey, ledgerFor, MATCHING, RELEASE, SETTLE, TAKE, WON, type Intent, type IntentInput, type LedgerRow } from './ledger';
+import { bumpRev, iso, normalizeTopic, relative } from './util';
 
 /**
  * Every event in the log has a status. Lifecycle stages an agent can log:
@@ -54,6 +55,10 @@ export interface ActionRow {
   claim_expires_at: number | null;
   url: string | null;
   topic: string | null;
+  step: string | null;
+  receipt: string | null;
+  block_reason: string | null;
+  blocked_by_agent: string | null;
 }
 
 type ClaimState = Exclude<TargetState, 'free' | 'expired'>;
@@ -80,10 +85,15 @@ export interface ActionView {
   claim_expires_at: string | null;
   url: string | null;
   topic: string | null;
+  /** Present only when set. */
+  step?: string;
+  receipt?: string;
+  block_reason?: string;
+  blocked_by?: string;
 }
 
 export function toActionView(r: ActionRow): ActionView {
-  return {
+  const view: ActionView = {
     id: r.id,
     target: r.target,
     agent: r.agent,
@@ -94,20 +104,19 @@ export function toActionView(r: ActionRow): ActionView {
     url: r.url ?? null,
     topic: r.topic ?? null,
   };
+  if (r.step) view.step = r.step;
+  if (r.receipt) view.receipt = r.receipt;
+  if (r.block_reason) view.block_reason = r.block_reason;
+  if (r.blocked_by_agent) view.blocked_by = r.blocked_by_agent;
+  return view;
 }
 
-export const ACTION_COLUMNS = 'id, target, agent, source_key, status, note, created_at, claim_expires_at, url, topic';
+export const ACTION_COLUMNS = 'id, target, agent, source_key, status, note, created_at, claim_expires_at, url, topic, step, receipt, block_reason, blocked_by_agent';
 
 export function stateOf(claim: ClaimRow | null, now: number): TargetState {
   if (!claim) return 'free';
   if (claim.state === 'claimed' || claim.state === 'in_progress') return (claim.expires_at ?? 0) > now ? claim.state : 'expired';
   return claim.state;
-}
-
-/** A live hold (claimed or in_progress) blocks every other agent. */
-function isLive(claim: ClaimRow | null, now: number): boolean {
-  const s = stateOf(claim, now);
-  return s === 'claimed' || s === 'in_progress';
 }
 
 async function getClaim(db: D1Database, target: string): Promise<ClaimRow | null> {
@@ -134,6 +143,12 @@ export interface CheckResult {
   updated_at: string | null;
   advice: string;
   history: ActionView[];
+  /** Set when done: what the agent that did it got back (message id, booking reference, link). */
+  receipt?: string;
+  /** Set when an earlier attempt ended without a logged outcome. */
+  outcome_unknown?: true;
+  /** Follow-up steps of this item, if any. */
+  steps?: Array<{ step: string; state: string; holder: string | null; expires_at: string | null; receipt: string | null }>;
 }
 
 function adviceFor(state: TargetState, claim: ClaimRow | null, caller: Caller, now: number): string {
@@ -142,7 +157,7 @@ function adviceFor(state: TargetState, claim: ClaimRow | null, caller: Caller, n
     case 'free':
       return 'No agent has recorded this item. It is new: you may present it, and claim it before acting on it.';
     case 'expired':
-      return `A hold by ${who} expired ${relative(claim!.expires_at!, now)} without an outcome. You may claim it.`;
+      return `A hold by ${who} expired ${relative(claim!.expires_at!, now)} without an outcome. You may claim it, but verify first whether the action already happened.`;
     case 'claimed':
     case 'in_progress':
       return claim!.holder_agent === caller.agent
@@ -167,11 +182,13 @@ function adviceFor(state: TargetState, claim: ClaimRow | null, caller: Caller, n
 
 export async function check(ctx: HubContext, target: string): Promise<CheckResult> {
   const db = ctx.env.DB;
-  const [claim, history] = await Promise.all([getClaim(db, target), targetHistory(db, target, 20)]);
+  const [claim, history, ledger] = await Promise.all([getClaim(db, target), targetHistory(db, target, 20), ledgerFor(db, target)]);
   const state = stateOf(claim, ctx.now);
   const held = state === 'claimed' || state === 'in_progress';
   const canClaim = state !== 'done' && (!held || claim!.holder_agent === ctx.caller.agent);
-  return {
+  const own = ledger.find((r) => !r.step);
+  const steps = ledger.filter((r) => r.step);
+  const result: CheckResult = {
     target,
     state,
     can_claim: canClaim,
@@ -182,17 +199,24 @@ export async function check(ctx: HubContext, target: string): Promise<CheckResul
     advice: adviceFor(state, claim, ctx.caller, ctx.now),
     history: history.map(toActionView),
   };
+  if (state === 'done' && own?.receipt) result.receipt = own.receipt;
+  if (own && (own.unverified === 1 || own.state === 'expired' || (own.state === 'in_progress' && (own.expires_at ?? 0) <= ctx.now))) result.outcome_unknown = true;
+  if (steps.length) {
+    result.steps = steps.map((r) => ({
+      step: r.step!,
+      state: r.state === 'in_progress' && (r.expires_at ?? 0) <= ctx.now ? 'expired' : r.state,
+      holder: r.holder_agent,
+      expires_at: iso(r.expires_at),
+      receipt: r.receipt,
+    }));
+  }
+  return result;
 }
 
 // ── claim ───────────────────────────────────────────────────────────────────
 
-export interface ClaimInput {
-  target: string;
+export interface ClaimInput extends IntentInput {
   ttl_minutes?: number;
-  note?: string;
-  topic?: string;
-  url?: string | null;
-  url_key?: string | null;
 }
 
 export interface ClaimResult {
@@ -208,114 +232,144 @@ export interface ClaimResult {
   took_over_from?: string;
   event_id: number;
   advice: string;
+  step?: string;
+  /** Claimed, but an earlier attempt never logged an outcome: the action may already have happened. */
+  outcome_unknown?: true;
+  previous_attempt?: { by: string | null; at: string | null };
+  /** Refused because it is done. */
+  already_done?: AlreadyDone;
 }
 
+export interface AlreadyDone {
+  by: string | null;
+  at: string | null;
+  receipt: string | null;
+  /** Set when it was recorded under another item name (same contact or same link). */
+  recorded_as?: string;
+}
+
+function alreadyDone(row: LedgerRow, target: string): AlreadyDone {
+  const out: AlreadyDone = { by: row.holder_agent, at: iso(row.finished_at ?? row.updated_at), receipt: row.receipt };
+  if (row.target !== target) out.recorded_as = row.target;
+  return out;
+}
+
+/** "ALREADY DONE by grok 2h ago. Receipt: <id>." */
+export function alreadyDoneText(d: AlreadyDone, now: number): string {
+  return `ALREADY DONE by ${d.by ?? 'another agent'}${d.at ? ` ${relative(Date.parse(d.at), now)}` : ''}${d.recorded_as ? ` as ${d.recorded_as}` : ''}. ${d.receipt ? `Receipt: ${d.receipt}` : 'No receipt was recorded.'}`;
+}
+
+const isLiveRow = (r: LedgerRow | undefined, now: number): boolean => r?.state === 'in_progress' && (r.expires_at ?? 0) > now;
+
+/** The same item name was already used for another person. */
+const otherContact = (it: Intent, row: LedgerRow, contact?: string | null): boolean =>
+  row.intent_key === it.key && !!contact && !!row.contact_key && row.contact !== contact.trim().toLowerCase();
+
+const nameClash = (row: LedgerRow): string =>
+  `${row.target} was used for a different contact (${row.contact}). Give this one its own item name, e.g. with the person's name in it, and claim again.`;
+
 /**
- * Atomic claim. The whole decision is one conditional UPSERT on the claims row:
- * it only overwrites when the target is free (no row, released, failed,
- * reopened, expired) or already held by the same agent (renewal). D1 runs a
- * batch as a single serialized transaction, so of two simultaneous claims
- * exactly one write matches; the event insert then reads the row's token to
- * record 'claimed' or 'refused' in the same transaction.
+ * Atomic claim. The ledger decides: one conditional INSERT (TAKE) that only
+ * goes through when the intent, its contact and its link are neither done nor
+ * held by someone else. D1 runs a batch as a single serialized transaction, so
+ * of any number of simultaneous claims exactly one write matches; the claims
+ * row and the event then follow the ledger row's token in the same transaction.
  */
 export async function claim(ctx: HubContext, input: ClaimInput): Promise<ClaimResult> {
-  const { env, caller, now } = ctx;
-  const db = env.DB;
-  const ttl = input.ttl_minutes ?? DEFAULT_TTL_MINUTES;
-  const expires = now + ttl * 60_000;
-  const tok = token();
-  const note = input.note?.trim() || null;
-  const topic = input.topic ? normalizeTopic(input.topic) || null : null;
+  const { now, caller } = ctx;
+  const db = ctx.env.DB;
+  const expires = now + (input.ttl_minutes ?? DEFAULT_TTL_MINUTES) * 60_000;
+  const it = intent(ctx, input, { state: 'in_progress', event: 'claimed', expires });
 
   const results = await db.batch([
-    // 0: prior state (read inside the transaction, for reporting only)
-    db.prepare(`SELECT * FROM claims WHERE target = ?1`).bind(input.target),
-    // 1: the conditional write that decides the winner
-    db
-      .prepare(
-        `INSERT INTO claims (target, state, holder_agent, holder_key, token, claimed_at, expires_at, updated_at, topic)
-         VALUES (?1, 'claimed', ?2, ?3, ?4, ?5, ?6, ?5, ?7)
-         ON CONFLICT(target) DO UPDATE SET
-           state = 'claimed', holder_agent = excluded.holder_agent, holder_key = excluded.holder_key,
-           token = excluded.token, expires_at = excluded.expires_at, updated_at = excluded.updated_at,
-           topic = COALESCE(excluded.topic, claims.topic),
-           claimed_at = CASE WHEN claims.${HOLD} AND claims.holder_agent = excluded.holder_agent AND claims.expires_at > ?5
-                             THEN claims.claimed_at ELSE excluded.claimed_at END
-         WHERE claims.state IN ('found', 'shortlisted', 'dismissed', 'released', 'failed', 'reopened')
-            OR (claims.${HOLD} AND (claims.expires_at <= ?5 OR claims.holder_agent = excluded.holder_agent))`,
-      )
-      .bind(input.target, caller.agent, caller.keyId, tok, now, expires, topic),
-    // 2: the event, claimed or refused, decided by whether our token won
-    db
-      .prepare(
-        `INSERT INTO actions (target, agent, source_key, status, note, created_at, claim_expires_at, url, url_key, topic)
-         SELECT ?1, ?2, ?3,
-                CASE WHEN c.token = ?4 THEN 'claimed' ELSE 'refused' END,
-                CASE WHEN c.token = ?4 THEN ?7
-                     WHEN c.state = 'done' THEN 'blocked: already done by ' || COALESCE(c.holder_agent, 'unknown')
-                     ELSE 'blocked: held by ' || COALESCE(c.holder_agent, 'unknown') END,
-                ?5,
-                CASE WHEN c.token = ?4 THEN ?6 ELSE NULL END,
-                ?8, ?9, c.topic
-           FROM claims c WHERE c.target = ?1
-         RETURNING ${ACTION_COLUMNS}`,
-      )
-      .bind(input.target, caller.agent, caller.keyId, tok, now, expires, note, input.url ?? null, input.url_key ?? null),
-    // 3: current state after the write
-    db.prepare(`SELECT * FROM claims WHERE target = ?1`).bind(input.target),
+    it.sql(HEAL),
+    // 1: matching rows before the write (reporting only)
+    it.sql(MATCHING),
+    it.sql(EXPIRE),
+    // 3: the conditional write that decides the winner
+    it.sql(TAKE),
+    // 4: the item's current state follows, for the item itself (steps live in the ledger only)
+    it.sql(
+      `INSERT INTO claims (target, state, holder_agent, holder_key, token, claimed_at, expires_at, updated_at, topic)
+       SELECT ?4, 'claimed', ?7, ?12, ?10, ?6, ?14, ?6, ?18 WHERE ?8 IS NULL AND ${WON}
+       ON CONFLICT(target) DO UPDATE SET
+         state = 'claimed', holder_agent = excluded.holder_agent, holder_key = excluded.holder_key,
+         token = excluded.token, expires_at = excluded.expires_at, updated_at = excluded.updated_at,
+         topic = COALESCE(excluded.topic, claims.topic),
+         claimed_at = CASE WHEN claims.${HOLD} AND claims.holder_agent = excluded.holder_agent AND claims.expires_at > ?6
+                           THEN claims.claimed_at ELSE excluded.claimed_at END`,
+    ),
+    // 5: the event, claimed or refused
+    it.sql(event(ACTION_COLUMNS)),
+    // 6, 7: the row we now hold, or what stopped us
+    it.sql(`SELECT * FROM ledger WHERE intent_key = ?1`),
+    it.sql(BLOCKER),
     bumpRev(db),
   ]);
 
-  const prior = (results[0]!.results[0] as ClaimRow | undefined) ?? null;
-  const event = results[2]!.results[0] as ActionRow | undefined;
-  const current = results[3]!.results[0] as ClaimRow | undefined;
-  if (!event || !current) throw new Error('claim batch returned no event');
+  const matching = results[1]!.results as unknown as LedgerRow[];
+  const ev = results[5]!.results[0] as ActionRow | undefined;
+  if (!ev) throw new Error('claim batch returned no event');
+  const step = input.step ? { step: input.step } : {};
 
-  if (event.status === 'claimed') {
-    const renewed = isLive(prior, now) && prior!.holder_agent === caller.agent;
-    const priorState = stateOf(prior, now);
+  if (ev.status === 'claimed') {
+    const held = results[6]!.results[0] as unknown as LedgerRow;
+    const prior = matching.find((r) => r.intent_key === it.key);
     const result: ClaimResult = {
       claimed: true,
       status: 'claimed',
       target: input.target,
-      renewed,
+      renewed: isLiveRow(prior, now) && prior!.holder_agent === caller.agent,
       expires_at: iso(expires),
-      event_id: event.id,
-      advice: `You hold ${input.target} until ${iso(expires)}. Do the work, then call log with done or failed (or released if you stop).`,
+      event_id: ev.id,
+      advice: `You hold ${it.key} until ${iso(expires)}. Do the work, then call log with done or failed (or released if you stop).`,
+      ...step,
     };
-    if (priorState === 'expired' && prior!.holder_agent && prior!.holder_agent !== caller.agent) result.took_over_from = prior!.holder_agent;
+    const lapsed = matching.find((r) => r.state === 'expired' || (r.state === 'in_progress' && !isLiveRow(r, now)));
+    if (lapsed?.holder_agent && lapsed.holder_agent !== caller.agent) result.took_over_from = lapsed.holder_agent;
+    if (held.unverified === 1) {
+      const before = lapsed ?? prior ?? matching[0];
+      result.outcome_unknown = true;
+      result.previous_attempt = { by: before?.holder_agent ?? null, at: iso(before?.started_at) };
+      result.advice =
+        `OUTCOME UNKNOWN: an earlier attempt by ${before?.holder_agent ?? 'an agent'} never logged a result, so the action may already have happened. ` +
+        `VERIFY BEFORE ACTING (sent folder, booking or order page, confirmation email). If it happened, do not repeat it: call log with done and the receipt. ` +
+        `If it did not, go ahead. If you can't tell, ask the user. You hold ${it.key} until ${iso(expires)}.`;
+    }
     return result;
   }
 
-  const reason = current.state === 'done' ? 'done' : 'held';
-  return {
+  const by = results[7]!.results[0] as unknown as LedgerRow | undefined;
+  if (!by) throw new Error('refused claim has no blocker');
+  const done = by.state === 'done';
+  const who = by.holder_agent ?? 'another agent';
+  const as = by.target !== input.target ? ` (recorded as ${by.target})` : '';
+  const result: ClaimResult = {
     claimed: false,
     status: 'refused',
     target: input.target,
     renewed: false,
     expires_at: null,
-    reason,
-    held_by: current.holder_agent,
-    held_until: reason === 'held' ? iso(current.expires_at) : null,
-    event_id: event.id,
-    advice:
-      reason === 'done'
-        ? `STOP: ${current.holder_agent ?? 'another agent'} already completed ${input.target}. Do not do it again.`
-        : `STOP: ${current.holder_agent ?? 'another agent'} is working on ${input.target} until ${iso(current.expires_at)}. Do not act on it.`,
+    reason: done ? 'done' : 'held',
+    held_by: by.holder_agent,
+    held_until: done ? null : iso(by.expires_at),
+    event_id: ev.id,
+    advice: done
+      ? `STOP: ${who} already completed ${it.key}${as}. Do not do it again. Only if the user wants a deliberate follow-up, claim it with a step, e.g. step "follow-up-1".`
+      : `STOP: ${who} is working on ${it.key}${as} until ${iso(by.expires_at)}. Do not act on it.`,
+    ...step,
   };
+  if (otherContact(it, by, input.contact)) result.advice = `STOP: ${nameClash(by)}`;
+  else if (done) result.already_done = alreadyDone(by, input.target);
+  return result;
 }
 
 // ── log ─────────────────────────────────────────────────────────────────────
 
-export interface LogInput {
-  target: string;
+export interface LogInput extends IntentInput {
   status: LogStatus;
-  note?: string;
-  topic?: string;
   /** in_progress only: how long the hold lasts. */
   ttl_minutes?: number;
-  url?: string | null;
-  url_key?: string | null;
 }
 
 export interface LogResult {
@@ -328,6 +382,10 @@ export interface LogResult {
   auto_claimed: boolean;
   /** Set when the item was already known before this call: a duplicate the agent should have caught with briefing/check. */
   already_found?: { by: string; stage: string; at: string; ago: string; note: string | null };
+  /** done on something already done: the first record and its receipt stand. */
+  already_done?: AlreadyDone;
+  receipt?: string;
+  step?: string;
   expires_at?: string;
   warnings: Array<{ code: string; message: string }>;
 }
@@ -335,8 +393,8 @@ export interface LogResult {
 /**
  * Record a stage or outcome. Works whether or not the caller claimed first: for
  * done/failed on a free item the implicit claim and the outcome are written in
- * the same transaction. Blocks: a live hold by a different agent, and moving a
- * done item back to an earlier stage. released requires the caller's own hold.
+ * the same transaction. Blocks: a live hold by a different agent, and any
+ * change to a done item. released requires the caller's own hold.
  */
 export async function log(ctx: HubContext, input: LogInput): Promise<LogResult> {
   const plan = planLog(ctx, input);
@@ -369,69 +427,78 @@ export async function logMany(ctx: HubContext, inputs: LogInput[]): Promise<LogM
 
 /** Prior claim row plus the note of the latest event in its current stage. */
 const PRIOR = `SELECT c.*, (SELECT a.note FROM actions a WHERE a.target = c.target AND a.status = c.state ORDER BY a.id DESC LIMIT 1) AS last_note
-                 FROM claims c WHERE c.target = ?1`;
+                 FROM claims c WHERE c.target = ?4`;
+
+interface LogPlan {
+  stmts: D1PreparedStatement[];
+  finish(results: D1Result[]): LogResult | HubError;
+}
 
 /** The statements for one log write, and how to read their results. No I/O. */
-function planLog(ctx: HubContext, input: LogInput): { stmts: D1PreparedStatement[]; finish(results: D1Result[]): LogResult | HubError } {
-  const { env, caller, now } = ctx;
-  const db = env.DB;
-  const tok = token();
-  const note = input.note?.trim() || null;
-  const topic = input.topic ? normalizeTopic(input.topic) || null : null;
-  const expires = input.status === 'in_progress' ? now + (input.ttl_minutes ?? DEFAULT_IN_PROGRESS_MINUTES) * 60_000 : null;
+function planLog(ctx: HubContext, input: LogInput): LogPlan {
+  if (input.status === 'released') return planRelease(ctx, input);
+  if (STAGE_ONLY.includes(input.status)) return planStage(ctx, input);
+  return planAttempt(ctx, input);
+}
 
-  if (input.status === 'released') {
-    return {
-      stmts: [
-        db.prepare(`SELECT * FROM claims WHERE target = ?1`).bind(input.target),
-        db
-          .prepare(
-            `UPDATE claims SET state = 'released', token = ?2, expires_at = NULL, updated_at = ?3
-              WHERE target = ?1 AND ${HOLD} AND expires_at > ?3 AND holder_agent = ?4`,
-          )
-          .bind(input.target, tok, now, caller.agent),
-        db
-          .prepare(
-            `INSERT INTO actions (target, agent, source_key, status, note, created_at, topic)
-             SELECT ?1, ?2, ?3, 'released', ?4, ?5, topic FROM claims WHERE target = ?1 AND token = ?6
-             RETURNING ${ACTION_COLUMNS}`,
-          )
-          .bind(input.target, caller.agent, caller.keyId, note, now, tok),
-      ],
-      finish(results) {
-        const prior = (results[0]!.results[0] as ClaimRow | undefined) ?? null;
-        const event = results[2]!.results[0] as ActionRow | undefined;
-        if (!event) {
-          const live = isLive(prior, now);
-          return new HubError('not_holder', live ? `${input.target} is held by ${prior!.holder_agent}, not you; you can't release it.` : `You have no live claim on ${input.target}, so there is nothing to release.`, {
+function planRelease(ctx: HubContext, input: LogInput): LogPlan {
+  const { now } = ctx;
+  const it = intent(ctx, { ...input, receipt: null }, { state: 'released', event: 'released' });
+  return {
+    stmts: [
+      it.sql(HEAL),
+      it.sql(`SELECT * FROM ledger WHERE intent_key = ?1`),
+      it.sql(RELEASE),
+      it.sql(
+        `UPDATE claims SET state = 'released', token = ?10, expires_at = NULL, updated_at = ?6
+          WHERE target = ?4 AND ?8 IS NULL AND ${HOLD} AND ${WON}`,
+      ),
+      it.sql(
+        `INSERT INTO actions (target, agent, source_key, status, note, created_at, topic, step)
+         SELECT ?4, ?7, ?12, 'released', ?19, ?6, (SELECT topic FROM claims WHERE target = ?4), ?8 WHERE ${WON}
+         RETURNING ${ACTION_COLUMNS}`,
+      ),
+    ],
+    finish(results) {
+      const prior = results[1]!.results[0] as unknown as LedgerRow | undefined;
+      const ev = results[4]!.results[0] as ActionRow | undefined;
+      if (!ev) {
+        const live = isLiveRow(prior, now);
+        const done = prior?.state === 'done' ? alreadyDone(prior, input.target) : null;
+        return new HubError(
+          'not_holder',
+          live
+            ? `${it.key} is held by ${prior!.holder_agent}, not you; you can't release it.`
+            : `You have no live claim on ${it.key}, so there is nothing to release.${done ? ` ${alreadyDoneText(done, now)}` : ''}`,
+          {
             field: 'target',
-            hint: live ? 'Only the agent holding a claim can release it. Wait for it to finish or expire.' : 'Release is only for giving up a hold you have. To record a stage or outcome, use found, shortlisted, done, failed or dismissed.',
-            details: { state: stateOf(prior, now), holder: prior?.holder_agent ?? null },
-          });
-        }
-        return { logged: true, target: input.target, status: 'released', state: 'released', event_id: event.id, auto_claimed: false, warnings: [] };
-      },
-    };
-  }
+            hint: live
+              ? 'Only the agent holding a claim can release it. Wait for it to finish or expire.'
+              : 'Release is only for giving up a hold you have. To record a stage or outcome, use found, shortlisted, done, failed or dismissed.',
+            details: { state: !prior ? 'free' : prior.state === 'in_progress' && !live ? 'expired' : prior.state, holder: prior?.holder_agent ?? null, ...(done ? { already_done: done } : {}) },
+          },
+        );
+      }
+      const result: LogResult = { logged: true, target: input.target, status: 'released', state: 'released', event_id: ev.id, auto_claimed: false, warnings: [] };
+      if (input.step) result.step = input.step;
+      return result;
+    },
+  };
+}
 
-  const stmts = [
-    // 0: prior state
-    db.prepare(PRIOR).bind(input.target),
-    // 1: implicit claim event for attempts (done/failed), only when nobody holds the item
-    db
-      .prepare(
-        `INSERT INTO actions (target, agent, source_key, status, note, created_at, claim_expires_at, url, url_key, topic)
-         SELECT ?1, ?2, ?3, 'claimed', 'auto-claimed by log', ?4, NULL, ?5, ?6, COALESCE(?8, (SELECT topic FROM claims WHERE target = ?1))
-          WHERE ?7 = 1
-            AND NOT EXISTS (SELECT 1 FROM claims WHERE target = ?1 AND ${HOLD} AND expires_at > ?4)
-            AND NOT EXISTS (SELECT 1 FROM claims WHERE target = ?1 AND state = 'done')`,
-      )
-      .bind(input.target, caller.agent, caller.keyId, now, input.url ?? null, input.url_key ?? null, STAGE_ONLY.includes(input.status) || input.status === 'in_progress' ? 0 : 1, topic),
-    // 2: stage write; blocked by a live hold of someone else, or by moving a done item backwards
-    db
-      .prepare(
+/** found, shortlisted, dismissed: knowledge about the item, not an attempt. A step has no meaning here. */
+function planStage(ctx: HubContext, input: LogInput): LogPlan {
+  const { now } = ctx;
+  const it = intent(ctx, { ...input, step: null, receipt: null }, { state: 'released', event: input.status });
+  return {
+    stmts: [
+      it.sql(PRIOR),
+      // The caller's own hold ends when it files the item under a stage.
+      it.sql(HEAL),
+      it.sql(RELEASE),
+      it.sql(
         `INSERT INTO claims (target, state, holder_agent, holder_key, token, claimed_at, expires_at, updated_at, topic)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?6, ?8)
+         VALUES (?4, ?17, ?7, ?12, ?10, ?6, NULL, ?6, ?18)
          ON CONFLICT(target) DO UPDATE SET
            state        = CASE WHEN ${KEEP} THEN claims.state ELSE excluded.state END,
            holder_agent = CASE WHEN ${KEEP} THEN claims.holder_agent ELSE excluded.holder_agent END,
@@ -440,72 +507,125 @@ function planLog(ctx: HubContext, input: LogInput): { stmts: D1PreparedStatement
            token = excluded.token, expires_at = excluded.expires_at,
            topic = COALESCE(excluded.topic, claims.topic),
            claimed_at = CASE WHEN claims.${HOLD} AND claims.expires_at > ?6 THEN claims.claimed_at ELSE excluded.claimed_at END
-         WHERE NOT (claims.${HOLD} AND claims.expires_at > ?6 AND claims.holder_agent <> excluded.holder_agent)
-           AND NOT (claims.state = 'done' AND excluded.state = 'in_progress')`,
-      )
-      .bind(input.target, input.status, caller.agent, caller.keyId, tok, now, expires, topic),
-    // 3: the event, only if our write won
-    db
-      .prepare(
-        `INSERT INTO actions (target, agent, source_key, status, note, created_at, claim_expires_at, url, url_key, topic)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?10, ?8, ?9, topic FROM claims WHERE target = ?1 AND token = ?7
+         WHERE NOT (claims.${HOLD} AND claims.expires_at > ?6 AND claims.holder_agent <> excluded.holder_agent)`,
+      ),
+      it.sql(
+        `INSERT INTO actions (target, agent, source_key, status, note, created_at, url, url_key, topic)
+         SELECT ?4, ?7, ?12, ?17, ?19, ?6, ?20, ?3, topic FROM claims WHERE target = ?4 AND token = ?10
          RETURNING ${ACTION_COLUMNS}`,
-      )
-      .bind(input.target, caller.agent, caller.keyId, input.status, note, now, tok, input.url ?? null, input.url_key ?? null, expires),
-  ];
-
-  return {
-    stmts,
+      ),
+    ],
     finish(results) {
-      const priorRow = (results[0]!.results[0] as (ClaimRow & { last_note: string | null }) | undefined) ?? null;
-      const prior: ClaimRow | null = priorRow;
-      const autoClaimed = results[1]!.meta.changes > 0;
-      const event = results[3]!.results[0] as ActionRow | undefined;
-      if (!event) {
-        if (prior?.state === 'done' && input.status === 'in_progress') {
-          return new HubError('conflict', `${input.target} was already done by ${prior.holder_agent ?? 'another agent'} ${relative(prior.updated_at, now)}; it can't move back to ${input.status}.`, {
-            field: 'status',
-            hint: 'Do not present done items as new. Only the hub owner can reopen a done item (dashboard).',
-            details: { state: 'done', by: prior.holder_agent ?? null, at: iso(prior.updated_at) },
-          });
-        }
-        return new HubError('claim_held', `${prior?.holder_agent ?? 'Another agent'} is working on ${input.target}; your ${input.status} was not recorded.`, {
-          field: 'target',
-          hint: `Don't work on items another agent holds. Call check("${input.target}") to see who holds it and until when.`,
-          details: { holder: prior?.holder_agent ?? null, expires_at: iso(prior?.expires_at) },
-        });
-      }
+      const prior = (results[0]!.results[0] as (ClaimRow & { last_note: string | null }) | undefined) ?? null;
+      const ev = results[4]!.results[0] as ActionRow | undefined;
+      if (!ev) return heldError(input, prior?.holder_agent ?? null, prior?.expires_at ?? null);
 
-      const warnings: LogResult['warnings'] = [];
-      let alreadyFound: LogResult['already_found'];
-      // A duplicate: presenting as new (found) something any agent already recorded, or completing it twice.
+      const result: LogResult = {
+        logged: true,
+        target: input.target,
+        status: input.status,
+        state: prior && keepsState(prior.state, input.status) ? (prior.state as LogStatus) : input.status,
+        event_id: ev.id,
+        auto_claimed: false,
+        warnings: [],
+      };
+      // A duplicate: presenting as new (found) something any agent already recorded, or filing a done item again.
       const priorState = stateOf(prior, now);
-      const duplicate =
-        prior &&
-        ((input.status === 'found' && ['found', 'shortlisted', 'in_progress', 'done', 'dismissed'].includes(priorState)) ||
-          (priorState === 'done' && ['found', 'shortlisted', 'dismissed', 'done'].includes(input.status)));
-      if (duplicate) {
-        const by = prior.holder_agent ?? 'another agent';
-        const ago = relative(prior.updated_at, now);
-        const stage = prior.state;
-        alreadyFound = { by, stage, at: iso(prior.updated_at)!, ago, note: priorRow!.last_note ?? null };
-        const verb =
-          (stage === 'done' || stage === 'found') && (input.status === 'found' || input.status === 'done') ? 'found' : stage === 'in_progress' ? 'in progress' : stage;
-        warnings.push({
-          code: 'already_found',
-          message: `already ${verb} by ${by} ${ago}. This duplicates an existing item: do not present it as new, and call briefing BEFORE choosing items next time.`,
-        });
-      } else if (autoClaimed) {
-        warnings.push({ code: 'no_prior_claim', message: 'Recorded with an automatic claim. Next time call claim before an irreversible action, so other agents know you are on it.' });
-      }
-
-      const state = prior && keepsState(prior.state, input.status) ? (prior.state as LogStatus) : input.status;
-      const result: LogResult = { logged: true, target: input.target, status: input.status, state, event_id: event.id, auto_claimed: autoClaimed, warnings };
-      if (alreadyFound) result.already_found = alreadyFound;
-      if (expires) result.expires_at = iso(expires)!;
+      const known =
+        prior && ((input.status === 'found' && ['found', 'shortlisted', 'in_progress', 'done', 'dismissed'].includes(priorState)) || priorState === 'done');
+      if (known) markKnown(result, { by: prior.holder_agent, stage: prior.state, at: prior.updated_at, note: prior.last_note }, now);
       return result;
     },
   };
+}
+
+/** in_progress, done, failed: an attempt at the action. Goes through the ledger like claim does. */
+function planAttempt(ctx: HubContext, input: LogInput): LogPlan {
+  const { now } = ctx;
+  const status = input.status as 'in_progress' | 'done' | 'failed';
+  const expires = status === 'in_progress' ? now + (input.ttl_minutes ?? DEFAULT_IN_PROGRESS_MINUTES) * 60_000 : null;
+  const it = intent(ctx, input, { state: status, event: status, expires });
+  return {
+    stmts: [
+      it.sql(PRIOR),
+      it.sql(HEAL),
+      it.sql(EXPIRE),
+      // 3: implicit claim event (done/failed), only when nobody holds the item
+      it.sql(AUTO_CLAIM),
+      // 4: the conditional write that decides the winner
+      it.sql(TAKE),
+      it.sql(SETTLE),
+      it.sql(
+        `INSERT INTO claims (target, state, holder_agent, holder_key, token, claimed_at, expires_at, updated_at, topic)
+         SELECT ?4, ?17, ?7, ?12, ?10, ?6, ?14, ?6, ?18 WHERE ?8 IS NULL AND ${WON}
+         ON CONFLICT(target) DO UPDATE SET
+           state = excluded.state, holder_agent = excluded.holder_agent, holder_key = excluded.holder_key, updated_at = excluded.updated_at,
+           token = excluded.token, expires_at = excluded.expires_at,
+           topic = COALESCE(excluded.topic, claims.topic),
+           claimed_at = CASE WHEN claims.${HOLD} AND claims.expires_at > ?6 THEN claims.claimed_at ELSE excluded.claimed_at END`,
+      ),
+      // 7: the event, or 'refused'
+      it.sql(event(ACTION_COLUMNS)),
+      it.sql(ATTACH_RECEIPT),
+      it.sql(BLOCKER),
+    ],
+    finish(results) {
+      const prior = (results[0]!.results[0] as (ClaimRow & { last_note: string | null }) | undefined) ?? null;
+      const ev = results[7]!.results[0] as ActionRow | undefined;
+      if (!ev) throw new Error('log batch returned no event');
+      const result: LogResult = { logged: true, target: input.target, status, state: status, event_id: ev.id, auto_claimed: results[3]!.meta.changes > 0, warnings: [] };
+      if (input.step) result.step = input.step;
+
+      if (ev.status !== 'refused') {
+        if (ev.receipt) result.receipt = ev.receipt;
+        if (expires) result.expires_at = iso(expires)!;
+        if (result.auto_claimed) {
+          result.warnings.push({ code: 'no_prior_claim', message: 'Recorded with an automatic claim. Next time call claim before an irreversible action, so other agents know you are on it.' });
+        }
+        return result;
+      }
+
+      const by = results[9]!.results[0] as unknown as LedgerRow | undefined;
+      if (!by) throw new Error('refused log has no blocker');
+      if (otherContact(it, by, input.contact)) {
+        return new HubError('conflict', nameClash(by), { field: 'target', hint: 'One item is one person. Use a separate item name per contact.', details: { contact: by.contact, state: by.state } });
+      }
+      if (by.state !== 'done') return heldError(input, by.holder_agent, by.expires_at);
+
+      const done = alreadyDone(by, input.target);
+      if (status !== 'done') {
+        const who = by.holder_agent ?? 'another agent';
+        return new HubError('conflict', `${it.key} was already done by ${who} ${relative(by.finished_at ?? by.updated_at, now)}; it can't move back to ${status}. ${alreadyDoneText(done, now)}`, {
+          field: 'status',
+          hint: 'A done item is final for agents. Do not repeat it or present it as new. Only the hub owner can reopen it (dashboard).',
+          details: { state: 'done', by: by.holder_agent, at: iso(by.finished_at ?? by.updated_at), already_done: done },
+        });
+      }
+      result.already_done = done;
+      markKnown(result, { by: by.holder_agent, stage: 'done', at: by.finished_at ?? by.updated_at, note: input.step ? null : (prior?.last_note ?? null) }, now);
+      return result;
+    },
+  };
+}
+
+function heldError(input: LogInput, holder: string | null, expiresAt: number | null): HubError {
+  return new HubError('claim_held', `${holder ?? 'Another agent'} is working on ${intentKey(input.target, input.step)}; your ${input.status} was not recorded.`, {
+    field: 'target',
+    hint: `Don't work on items another agent holds. Call check("${input.target}") to see who holds it and until when.`,
+    details: { holder, expires_at: iso(expiresAt) },
+  });
+}
+
+function markKnown(result: LogResult, known: { by: string | null; stage: ClaimState; at: number; note: string | null }, now: number): void {
+  const by = known.by ?? 'another agent';
+  const ago = relative(known.at, now);
+  const { stage } = known;
+  result.already_found = { by, stage, at: iso(known.at)!, ago, note: known.note };
+  const verb = (stage === 'done' || stage === 'found') && (result.status === 'found' || result.status === 'done') ? 'found' : stage === 'in_progress' ? 'in progress' : stage;
+  result.warnings.push({
+    code: 'already_found',
+    message: `already ${verb} by ${by} ${ago}. This duplicates an existing item: do not present it as new, and call briefing BEFORE choosing items next time.`,
+  });
 }
 
 // ── recent ──────────────────────────────────────────────────────────────────
@@ -546,69 +666,86 @@ export async function recent(ctx: HubContext, input: RecentInput): Promise<{ act
   return { actions: results.map(toActionView) };
 }
 
-export async function openClaims(db: D1Database, now: number): Promise<ClaimRow[]> {
-  const { results } = await db
-    .prepare(`SELECT * FROM claims WHERE ${HOLD} AND expires_at > ?1 ORDER BY expires_at ASC LIMIT 100`)
-    .bind(now)
-    .all<ClaimRow>();
-  return results;
+/** Live holds: items, plus follow-up steps (which exist only in the ledger). */
+export type OpenClaimRow = ClaimRow & { step: string | null };
+export function openClaimsStatement(db: D1Database, now: number): D1PreparedStatement {
+  return db
+    .prepare(
+      `SELECT target, state, holder_agent, holder_key, token, claimed_at, expires_at, updated_at, topic, NULL AS step
+         FROM claims WHERE ${HOLD} AND expires_at > ?1
+       UNION ALL
+       SELECT l.target, 'claimed', l.holder_agent, l.holder_key, l.token, l.started_at, l.expires_at, l.updated_at,
+              (SELECT topic FROM claims c WHERE c.target = l.target), l.step
+         FROM ledger l WHERE l.step IS NOT NULL AND l.state = 'in_progress' AND l.expires_at > ?1
+       ORDER BY expires_at ASC LIMIT 100`,
+    )
+    .bind(now);
+}
+export async function openClaims(db: D1Database, now: number): Promise<OpenClaimRow[]> {
+  return (await openClaimsStatement(db, now).all<OpenClaimRow>()).results;
 }
 
 // ── admin-only operations (dashboard) ───────────────────────────────────────
 
-/** Set a done or dismissed item back to free and record a 'reopened' event (e.g. a recurring task, next cycle). */
-export async function reopen(ctx: HubContext, target: string, note?: string): Promise<ActionView> {
+/**
+ * Set a done or dismissed item (or one step of it) back to free and record a
+ * 'reopened' event, e.g. a recurring task, next cycle. The only way out of
+ * done. The old receipt stays on the original done event.
+ */
+export async function reopen(ctx: HubContext, target: string, note?: string, step?: string): Promise<ActionView> {
   const db = ctx.env.DB;
-  const tok = token();
+  const it = intent(ctx, { target, step, note: note?.trim() || 'reopened from dashboard' }, { state: 'reopened', event: 'reopened' });
   const results = await db.batch([
-    db
-      .prepare(
-        `UPDATE claims SET state = 'reopened', holder_agent = NULL, holder_key = NULL, token = ?2,
-                claimed_at = NULL, expires_at = NULL, updated_at = ?3
-          WHERE target = ?1 AND state IN ('done', 'dismissed')`,
-      )
-      .bind(target, tok, ctx.now),
-    db
-      .prepare(
-        `INSERT INTO actions (target, agent, source_key, status, note, created_at, topic)
-         SELECT ?1, ?2, ?3, 'reopened', ?4, ?5, topic FROM claims WHERE target = ?1 AND token = ?6
-         RETURNING ${ACTION_COLUMNS}`,
-      )
-      .bind(target, ctx.caller.agent, ctx.caller.keyId, note?.trim() || 'reopened from dashboard', ctx.now, tok),
+    it.sql(HEAL),
+    it.sql(
+      `UPDATE ledger SET state = 'reopened', holder_agent = NULL, holder_key = NULL, token = ?10, unverified = 0, receipt = NULL,
+              started_at = NULL, expires_at = NULL, finished_at = NULL, updated_at = ?6
+        WHERE intent_key = ?1 AND state = 'done'`,
+    ),
+    it.sql(
+      `UPDATE claims SET state = 'reopened', holder_agent = NULL, holder_key = NULL, token = ?10,
+              claimed_at = NULL, expires_at = NULL, updated_at = ?6
+        WHERE target = ?4 AND ?8 IS NULL AND state IN ('done', 'dismissed')`,
+    ),
+    it.sql(
+      `INSERT INTO actions (target, agent, source_key, status, note, created_at, topic, step)
+       SELECT ?4, ?7, ?12, 'reopened', ?19, ?6, (SELECT topic FROM claims WHERE target = ?4), ?8
+        WHERE ${WON} OR EXISTS (SELECT 1 FROM claims WHERE target = ?4 AND token = ?10)
+       RETURNING ${ACTION_COLUMNS}`,
+    ),
     bumpRev(db),
   ]);
-  const event = results[1]!.results[0] as ActionRow | undefined;
-  if (!event) {
+  const ev = results[3]!.results[0] as ActionRow | undefined;
+  if (!ev) {
     const claim = await getClaim(db, target);
-    throw new HubError('conflict', `Only done or dismissed items can be reopened; ${target} is ${stateOf(claim, ctx.now)}.`, { field: 'target' });
+    throw new HubError('conflict', `Only done or dismissed items can be reopened; ${it.key} is ${step ? 'not done' : stateOf(claim, ctx.now)}.`, { field: 'target' });
   }
-  return toActionView(event);
+  return toActionView(ev);
 }
 
-/** Force-release a live hold (e.g. an agent crashed mid-task). */
-export async function forceRelease(ctx: HubContext, target: string): Promise<ActionView> {
+/** Force-release a live hold (e.g. an agent crashed mid-task). Whoever claims next is told to verify first. */
+export async function forceRelease(ctx: HubContext, target: string, step?: string): Promise<ActionView> {
   const db = ctx.env.DB;
-  const tok = token();
+  const it = intent(ctx, { target, step }, { state: 'released', event: 'released' });
   const results = await db.batch([
-    db
-      .prepare(
-        `UPDATE claims SET state = 'released', token = ?2, expires_at = NULL, updated_at = ?3
-          WHERE target = ?1 AND ${HOLD} AND expires_at > ?3`,
-      )
-      .bind(target, tok, ctx.now),
-    db
-      .prepare(
-        `INSERT INTO actions (target, agent, source_key, status, note, created_at, topic)
-         SELECT ?1, ?2, ?3, 'released', 'released from dashboard (was ' || COALESCE(holder_agent, '?') || ')', ?4, topic
-           FROM claims WHERE target = ?1 AND token = ?5
-         RETURNING ${ACTION_COLUMNS}`,
-      )
-      .bind(target, ctx.caller.agent, ctx.caller.keyId, ctx.now, tok),
+    it.sql(HEAL),
+    it.sql(
+      `UPDATE ledger SET state = 'released', token = ?10, unverified = 1, expires_at = NULL, updated_at = ?6
+        WHERE intent_key = ?1 AND state = 'in_progress' AND expires_at > ?6`,
+    ),
+    it.sql(`UPDATE claims SET state = 'released', token = ?10, expires_at = NULL, updated_at = ?6 WHERE target = ?4 AND ?8 IS NULL AND ${HOLD} AND ${WON}`),
+    it.sql(
+      `INSERT INTO actions (target, agent, source_key, status, note, created_at, topic, step)
+       SELECT ?4, ?7, ?12, 'released', 'released from dashboard (was ' || COALESCE(l.holder_agent, '?') || ')', ?6,
+              (SELECT topic FROM claims WHERE target = ?4), ?8
+         FROM ledger l WHERE l.intent_key = ?1 AND l.token = ?10
+       RETURNING ${ACTION_COLUMNS}`,
+    ),
     bumpRev(db),
   ]);
-  const event = results[1]!.results[0] as ActionRow | undefined;
-  if (!event) throw new HubError('conflict', `${target} has no live hold to release.`, { field: 'target' });
-  return toActionView(event);
+  const ev = results[3]!.results[0] as ActionRow | undefined;
+  if (!ev) throw new HubError('conflict', `${it.key} has no live hold to release.`, { field: 'target' });
+  return toActionView(ev);
 }
 
 /** Hard-delete one event (cleanup of test data). Lock state in `claims` is not changed. */
