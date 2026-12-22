@@ -313,6 +313,28 @@ curl -s -X POST https://the-hub.<your-subdomain>.workers.dev/api/v1/claim \
 
 Read tools accept `GET` with query parameters as well as `POST`. Add `?format=text` to get the compact text rendering.
 
+## Team mode
+
+One hub, one team. The owner signs in with `DASHBOARD_KEY`; teammates join through an invite. The API is complete; the dashboard views for it are not built yet.
+
+- **Private by default.** What a person's agents record is visible only to that person until they share the topic. Sharing is per person and per topic, and unsharing works from the next read. Items without a topic can't be shared. The owner has no special view into private work.
+- **Duplicates are blocked across the whole team.** For a private item an agent learns only that it is done or held, by whom and when. Note, topic, receipt, contact, link and any other item name stay hidden. Stages (`found`, `shortlisted`, `dismissed`) are personal.
+- **Attribution.** Events, holds, facts and ledger rows record person and agent. A teammate's agent is `sam/claude`, so everyone can have a `claude`; to its own person it is just `claude`.
+- **Facts** in a shared topic can be read by the team but changed only by their author. A teammate's preference shows up as a fact with their name, never as one of yours.
+
+| Dashboard API (`/api/admin/team`) | Who | |
+|---|---|---|
+| `GET /` | all | people, shared topics, your own topics; invites for the owner |
+| `PUT /topics/<topic>` `{shared}` | all | share or unshare your work in a topic |
+| `PUT /me` `{name}` | all | display name |
+| `POST /invites` `{expires_hours?, for_user?}` | owner | one-time link, 72 h by default, 7 days at most; `for_user` replaces a lost login key |
+| `DELETE /invites/<id>` | owner | revoke |
+| `POST /people/<handle>/remove` | owner | login and agent keys stop at once; their work stays blocked |
+
+`POST /api/join` `{token, handle, name?}` accepts an invite and returns the personal login key once. `POST /api/join/check` `{token}` looks at an invite without using it.
+
+**Deploying and undoing.** The Worker runs with or without migration 0009, so either can go first. To undo, roll the database back first (`node scripts/db.ts rollback 0009 --remote`), then deploy the previous Worker: that version has no privacy rules and would show teammates' rows to the owner's agents. Rolling back deletes teammates' logins, facts and events. What they finished or hold stays blocked.
+
 ## Setup (deploy your own)
 
 Requires Node 22+ and a free Cloudflare account.
@@ -336,7 +358,9 @@ Schema changes go in a new numbered file in `migrations/`, applied with `npm run
 
 ## Verification
 
-No unit-test suite, by design. Instead there are end-to-end checks against a running hub (local or deployed):
+`npm test` runs every suite against its own throwaway local hub, side by side: the tools, races (20 at once), team privacy, invites, the `person_items` trigger, migrations and rollbacks (also on a copy of the newest file in `backups/`), the backup commands, this Worker on the old schema and the previous Worker on the new one. `npm test -- team invites` runs only those.
+
+Checks against a running hub (local or deployed):
 
 ```bash
 HUB_URL=https://the-hub.<your-subdomain>.workers.dev npm run verify   # 136 checks, cleans up its own data (default URL: http://localhost:8787)
@@ -351,9 +375,11 @@ src/
   index.ts                 routing, auth, error boundary (Hono)
   env.ts                   bindings, Caller, HubContext
   auth/keys.ts             HUB_KEY_* discovery, constant-time compare, fingerprints
+  auth/login.ts            dashboard logins and invites
   core/                    the shared implementation
     actions.ts             check · claim · log · recent · reopen · force-release
     memory.ts              remember · recall · forget · version chains · reindex
+    team.ts                who may see what
     briefing.ts            briefing assembly + compact text rendering
     targets.ts             verb:entity:item validation with suggestions
     resolve.ts             entity aliases + link normalization
@@ -363,8 +389,10 @@ src/
   tools/registry.ts        the 9 tools: schema, model-facing description, annotations
   tools/execute.ts         the one execution path (rate limit → validate → run → seen)
   transport/               mcp.ts · rest.ts · openapi.ts
-  admin/routes.ts          dashboard API
+  admin/                   dashboard API: routes · agents · team
 migrations/                D1 schema migrations
+rollback/                  their undo scripts
+test/                      npm test
 web/                       Preact + Tailwind dashboard
 scripts/                   verify · race · seed (demo data)
 docs/                      dashboard screenshot
