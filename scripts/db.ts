@@ -1,8 +1,8 @@
 // Database backup and rollback (D1 has no down migrations, and `d1 export`
 // refuses databases with full-text search tables).
 //   node scripts/db.ts backup   [--remote]          read-only; writes backups/<time>-<where>.sql
-//   node scripts/db.ts rollback <0008> [--remote]   runs rollback/<n>_*.sql and unregisters the migration
-// Default is the local database. Extra: --persist-to <dir> for a local database elsewhere.
+//   node scripts/db.ts rollback <0009> [--remote]   runs rollback/<n>_*.sql and unregisters the migration
+// Default is the local database. Extra: --persist-to <dir> for a local database elsewhere, --out <dir> for the backup file.
 // Restore: apply the migrations that existed at the time to an empty database, then
 //   npx wrangler d1 execute the-hub --file backups/<file>.sql
 import { execFileSync } from 'node:child_process';
@@ -15,6 +15,7 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const args = process.argv.slice(2);
 const remote = args.includes('--remote');
 const persist = args.includes('--persist-to') ? ['--persist-to', args[args.indexOf('--persist-to') + 1]!] : [];
+const outDir = args.includes('--out') ? args[args.indexOf('--out') + 1]! : join(ROOT, 'backups');
 const where = remote ? ['--remote'] : ['--local', ...persist];
 
 function d1(...rest: string[]): any {
@@ -38,12 +39,14 @@ if (args[0] === 'backup') {
   const data = query(names.map((n) => `SELECT * FROM "${n}"`).join('; '));
   const lines = ['PRAGMA defer_foreign_keys = ON;', ...names.map((n) => `DELETE FROM "${n}";`)];
   names.forEach((n, i) => {
+    // Restoring events fills person_items through its trigger; the saved rows replace that.
+    if (n === 'person_items') lines.push(`DELETE FROM "${n}";`);
     for (const row of data[i]!.results) {
       lines.push(`INSERT INTO "${n}" (${Object.keys(row).map((c) => `"${c}"`).join(', ')}) VALUES (${Object.values(row).map(literal).join(', ')});`);
     }
   });
-  mkdirSync(join(ROOT, 'backups'), { recursive: true });
-  const file = join(ROOT, 'backups', `${new Date().toISOString().replace(/[:.]/g, '-')}-${remote ? 'remote' : 'local'}.sql`);
+  mkdirSync(outDir, { recursive: true });
+  const file = join(outDir, `${new Date().toISOString().replace(/[:.]/g, '-')}-${remote ? 'remote' : 'local'}.sql`);
   writeFileSync(file, `${lines.join('\n')}\n`);
   console.log(`Wrote ${file}`);
   console.log(names.map((n, i) => `  ${n}: ${data[i]!.results.length}`).join('\n'));
@@ -63,6 +66,6 @@ if (args[0] === 'backup') {
   }
   console.log(`Rolled back ${file} (${remote ? 'remote' : 'local'}).`);
 } else {
-  console.error('Usage: node scripts/db.ts backup [--remote] | rollback <0008> [--remote]');
+  console.error('Usage: node scripts/db.ts backup [--remote] | rollback <0009> [--remote]');
   process.exit(1);
 }
