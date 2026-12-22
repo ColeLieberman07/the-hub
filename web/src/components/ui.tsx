@@ -39,9 +39,10 @@ const STATUS_LABEL: Record<Status | TargetState, string> = {
   free: 'Free',
 };
 
-export function StatusBadge({ status }: { status: Status | TargetState }) {
+/** muted: a refused event that isn't a blocked duplicate (a repeated log, an attempt to undo done). */
+export function StatusBadge({ status, muted }: { status: Status | TargetState; muted?: boolean }) {
   return (
-    <span class={`badge badge-${status}`}>
+    <span class={`badge badge-${muted ? 'muted' : status}`}>
       {status === 'refused' && <Icon.Shield size={11} stroke-width={2.25} />}
       {STATUS_LABEL[status]}
     </span>

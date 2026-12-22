@@ -28,6 +28,9 @@ export interface Action {
   blocked_by?: string;
 }
 
+/** A blocked duplicate action, as the counter counts it (same rule as DUPLICATE in src/core/ledger.ts). */
+export const isDuplicate = (a: Action): boolean => a.status === 'refused' && ['held', 'done'].includes(a.block_reason ?? 'held');
+
 export interface Memory {
   id: string;
   fact: string;

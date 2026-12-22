@@ -1,6 +1,6 @@
 import { agentLabel } from '../lib/agents';
 import { cx, fullDate, timeAgo, useNow } from '../lib/format';
-import type { Action, Selection } from '../lib/types';
+import { isDuplicate, type Action, type Selection } from '../lib/types';
 import { Icon } from './Icons';
 import { AgentDot, EmptyState, Mono, Panel, PanelHeader, SkeletonRows, StatusBadge } from './ui';
 
@@ -13,6 +13,20 @@ function dayLabel(iso: string): string {
   return d.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
 }
 
+function refusedLead(a: Action): string {
+  const who = agentLabel(a.agent);
+  switch (a.block_reason) {
+    case 'replay':
+      return `${who} logged it again`;
+    case 'final':
+      return `${who} tried to undo it`;
+    case 'other_contact':
+      return `${who} reused this name for someone else`;
+    default:
+      return `Duplicate blocked: ${who} tried it too`;
+  }
+}
+
 /** "blocked: already done by claude" → readable sentence with the agent's proper name. */
 function refusedText(a: Action): string {
   const m = a.note?.match(/^blocked: (already done|held) by (\S+)/);
@@ -22,6 +36,7 @@ function refusedText(a: Action): string {
 
 function Row({ a, now, fresh, selected, onSelect }: { a: Action; now: number; fresh: boolean; selected: boolean; onSelect: (s: Selection) => void }) {
   const refused = a.status === 'refused';
+  const duplicate = isDuplicate(a);
   return (
     <li>
       <button
@@ -29,24 +44,25 @@ function Row({ a, now, fresh, selected, onSelect }: { a: Action; now: number; fr
         onClick={() => onSelect({ type: 'target', target: a.target, actionId: a.id })}
         class={cx(
           'group relative flex w-full items-start gap-3 px-4 py-3 text-left transition-colors sm:px-5',
-          refused ? 'row-refused bg-refused-bg hover:brightness-110' : 'hover:bg-hover',
+          duplicate ? 'row-refused bg-refused-bg hover:brightness-110' : 'hover:bg-hover',
           fresh && 'row-new',
-          selected && !refused && 'bg-hover',
+          selected && !duplicate && 'bg-hover',
         )}
       >
-        {refused && <span class="absolute inset-y-0 left-0 w-[3px] bg-refused" />}
+        {duplicate && <span class="absolute inset-y-0 left-0 w-[3px] bg-refused" />}
         <span class="mt-[7px]">
           <AgentDot agent={a.agent} />
         </span>
         <div class="min-w-0 flex-1">
           <div class="flex min-w-0 items-center gap-2">
-            <StatusBadge status={a.status} />
+            <StatusBadge status={a.status} muted={refused && !duplicate} />
             <Mono class="truncate text-fg">{a.target}</Mono>
+            {a.step && <Mono class="shrink-0 text-muted">#{a.step}</Mono>}
           </div>
           <div class="mt-1 flex min-w-0 items-center gap-1.5 text-[12.5px] leading-snug">
             {refused ? (
-              <span class="truncate font-medium text-refused">
-                {a.block_reason === 'replay' ? `${agentLabel(a.agent)} logged it again` : a.block_reason === 'final' ? `${agentLabel(a.agent)} tried to undo it` : a.block_reason === 'other_contact' ? `${agentLabel(a.agent)} reused this name for someone else` : `Duplicate blocked: ${agentLabel(a.agent)} tried it too`}. {refusedText(a)}.
+              <span class={cx('truncate', duplicate ? 'font-medium text-refused' : 'text-muted')}>
+                {refusedLead(a)}. {refusedText(a)}.
               </span>
             ) : (
               <>

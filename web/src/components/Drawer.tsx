@@ -3,7 +3,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { agentLabel } from '../lib/agents';
 import { ApiError, type Api } from '../lib/api';
 import { countdown, cx, fullDate, timeAgo, useNow } from '../lib/format';
-import type { MemoryDetail, Selection, TargetDetail } from '../lib/types';
+import { isDuplicate, type MemoryDetail, type Selection, type TargetDetail } from '../lib/types';
 import { Icon } from './Icons';
 import { AgentDot, AgentName, Button, ConfirmButton, KindLabel, Mono, StatusBadge } from './ui';
 
@@ -131,7 +131,7 @@ function TargetView({ detail, actionId, api, notify, reload, onChanged }: { deta
               </span>
               <div class={cx('-mx-2 -my-1 rounded-lg px-2 py-1', a.id === actionId && 'bg-accent-soft')}>
                 <div class="flex flex-wrap items-center gap-2">
-                  <StatusBadge status={a.status} />
+                  <StatusBadge status={a.status} muted={a.status === 'refused' && !isDuplicate(a)} />
                   {a.step && <Mono class="text-[11px] text-subtle">#{a.step}</Mono>}
                   <span class="text-[12.5px] text-fg">{agentLabel(a.agent)}</span>
                   <time class="tabular ml-auto text-[11.5px] text-subtle" title={fullDate(a.created_at)}>
