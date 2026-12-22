@@ -28,10 +28,11 @@ export class VectorIndex implements SearchIndex {
     return vec;
   }
 
-  async search({ q, topic, limit }: SearchQuery): Promise<SearchHit[]> {
+  async search({ q, topic, limit, viewer }: SearchQuery): Promise<SearchHit[]> {
     const vector = await this.embed(q);
     const res = await this.vectors.query(vector, {
-      topK: Math.min(Math.max(limit * 2, 10), 50),
+      // The index holds the whole team's facts and D1 drops the private ones afterwards, so ask for more.
+      topK: viewer ? 50 : Math.min(Math.max(limit * 2, 10), 50),
       returnMetadata: 'none',
       returnValues: false,
     });

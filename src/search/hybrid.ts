@@ -1,3 +1,4 @@
+import { seenByTopic } from '../core/team';
 import type { Env } from '../env';
 import { KeywordIndex } from './keyword';
 import type { RankedHit, SearchHit, SearchQuery } from './types';
@@ -20,7 +21,7 @@ export class HybridSearch {
   readonly keyword: KeywordIndex;
   readonly vector: VectorIndex | null;
 
-  constructor(env: Env) {
+  constructor(private readonly env: Env) {
     this.keyword = new KeywordIndex(env.DB);
     this.vector = env.AI && env.VECTORS ? new VectorIndex(env.AI, env.VECTORS) : null;
   }
@@ -29,11 +30,26 @@ export class HybridSearch {
     const useVector = this.vector && !query.includeInactive;
     const [kw, vec] = await Promise.all([
       this.keyword.search(query),
-      useVector ? this.vector!.search(query).catch(logAndEmpty) : Promise.resolve(null),
+      useVector ? this.vector!.search(query).then((hits) => this.visible(hits, query.viewer)).catch(logAndEmpty) : Promise.resolve(null),
     ]);
     const lists: SearchHit[][] = [kw];
     if (vec) lists.push(vec);
     return { hits: fuse(lists).slice(0, query.limit * 2), mode: vec ? 'hybrid' : 'keyword' };
+  }
+
+  /**
+   * The meaning index knows nothing about people or sharing: D1 decides which
+   * hits this person may see, before anything is ranked or returned.
+   */
+  private async visible(hits: SearchHit[], viewer?: string): Promise<SearchHit[]> {
+    if (!viewer || !hits.length) return hits;
+    const { results } = await this.env.DB.prepare(
+      `SELECT m.id FROM memories m WHERE m.id IN (${hits.map((_, i) => `?${i + 2}`).join(',')}) AND ${seenByTopic('m', '?1')}`,
+    )
+      .bind(viewer, ...hits.map((h) => h.id))
+      .all<{ id: string }>();
+    const allowed = new Set(results.map((r) => r.id));
+    return hits.filter((h) => allowed.has(h.id));
   }
 
   /** Keep the meaning index in sync. Failures are logged; `reindex` can repair. */

@@ -8,6 +8,7 @@ import { logMany, type LogInput, type LogStatus } from '../core/actions';
 import { HubError, toHubError } from '../core/errors';
 import { remember, type Kind } from '../core/memory';
 import { findSensitive } from '../core/sensitive';
+import { hasTeamSchema, OWNER } from '../core/team';
 import { bumpRev } from '../core/util';
 import type { Env, HubContext } from '../env';
 import { BATCH, classifyBatch, shouldSkip, type Extraction } from './classify';
@@ -57,8 +58,9 @@ export function slug(text: string, max = 40): string {
   );
 }
 
-export function emailCtx(env: Env, waitUntil: HubContext['waitUntil']): HubContext {
-  return { env, caller: { agent: EMAIL_AGENT, keyId: `${EMAIL_AGENT}:oauth` }, now: Date.now(), waitUntil };
+/** Email belongs to the owner: what it finds is theirs, and private like the rest. */
+export async function emailCtx(env: Env, waitUntil: HubContext['waitUntil']): Promise<HubContext> {
+  return { env, caller: { agent: EMAIL_AGENT, keyId: `${EMAIL_AGENT}:oauth`, user: OWNER, owner: true }, team: await hasTeamSchema(env.DB), now: Date.now(), waitUntil };
 }
 
 /** The "email" agent shows up in the agent manager; it has no key (it only writes from inside the Worker). */
@@ -159,7 +161,7 @@ export async function syncConnection(env: Env, waitUntil: HubContext['waitUntil'
   const conn = await env.DB.prepare('SELECT * FROM email_connections WHERE id = ?1').bind(id).first<ConnectionRow>();
   if (!conn) throw new HubError('not_found', 'No such email connection.');
   const provider = getProvider(conn.provider);
-  const ctx = emailCtx(env, waitUntil);
+  const ctx = await emailCtx(env, waitUntil);
   const startedAt = Date.now();
   const summary: SyncSummary = { read: 0, kept: 0, skipped: 0, more: false, at: new Date(startedAt).toISOString() };
 

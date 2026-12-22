@@ -1,3 +1,4 @@
+import { OWNER, TEAM_SCHEMA } from '../core/team';
 import type { Caller, Env } from '../env';
 
 /**
@@ -51,16 +52,18 @@ function envKeys(env: Env): Array<{ agent: string; value: string }> {
     .filter((k) => AGENT_NAME.test(k.agent));
 }
 
-/** A fresh key: hub_<agent>_<256 random bits, base64url>. */
-export function generateKey(agent: string): string {
+/** 256 random bits, base64url. */
+export function randomSecret(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
-  const b64 = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  return `hub_${agent}_${b64}`;
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-export async function pickColor(db: D1Database, agent: string): Promise<string> {
+/** A fresh key: hub_<agent>_<secret>. */
+export const generateKey = (agent: string): string => `hub_${agent}_${randomSecret()}`;
+
+export async function pickColor(db: D1Database, agent: string, table: 'agents' | 'member_agents' = 'agents'): Promise<string> {
   if (KNOWN_COLORS[agent]) return KNOWN_COLORS[agent]!;
-  const { results } = await db.prepare(`SELECT color FROM agents`).all<{ color: string }>();
+  const { results } = await db.prepare(`SELECT color FROM ${table}`).all<{ color: string }>();
   const used = new Set(results.map((r) => r.color));
   return PALETTE.find((c) => !used.has(c)) ?? PALETTE[results.length % PALETTE.length]!;
 }
@@ -91,12 +94,27 @@ export async function importEnvKeys(env: Env, now = Date.now()): Promise<number>
   return imported;
 }
 
-/** Resolve a presented key to an agent identity, or null. */
-export async function resolveAgentKey(env: Env, presented: string | null | undefined): Promise<Caller | null> {
+/**
+ * Resolve a presented key to an agent identity, or null. The same query tells
+ * whether migration 0009 is in place, so that is known fresh for every request
+ * without an extra round trip.
+ */
+export async function resolveAgentKey(env: Env, presented: string | null | undefined): Promise<{ caller: Caller; team: boolean } | null> {
   if (!presented || presented.length < MIN_KEY_LENGTH || presented.length > 256) return null;
   const hash = await sha256Hex(presented);
-  const row = await env.DB.prepare(`SELECT name, status FROM agents WHERE key_hash = ?1`).bind(hash).first<{ name: string; status: string }>();
-  if (row) return row.status === 'active' ? { agent: row.name, keyId: `${row.name}:${hash.slice(0, 8)}` } : null;
+  const row = await env.DB.prepare(`SELECT a.name, a.status, ${TEAM_SCHEMA} AS team FROM (SELECT 1) LEFT JOIN agents a ON a.key_hash = ?1`)
+    .bind(hash)
+    .first<{ name: string | null; status: string | null; team: number }>();
+  const team = row?.team === 1;
+  const caller = (agent: string, user = OWNER): { caller: Caller; team: boolean } => ({ caller: { agent, keyId: `${agent}:${hash.slice(0, 8)}`, user, owner: user === OWNER }, team });
+  if (row?.name) return row.status === 'active' ? caller(row.name) : null;
+
+  if (team) {
+    const member = await env.DB.prepare(`SELECT a.id, a.user_id FROM member_agents a JOIN users u ON u.id = a.user_id WHERE a.key_hash = ?1 AND a.status = 'active' AND u.status = 'active'`)
+      .bind(hash)
+      .first<{ id: string; user_id: string }>();
+    if (member) return caller(member.id, member.user_id);
+  }
 
   // Not in the table: a Worker-secret key not imported yet? Compare against every secret (no early exit).
   let match: string | null = null;
@@ -105,7 +123,7 @@ export async function resolveAgentKey(env: Env, presented: string | null | undef
   const exists = await env.DB.prepare(`SELECT 1 FROM agents WHERE name = ?1`).bind(match).first();
   if (exists) return null; // the agent was rotated or revoked in the dashboard: the old secret is dead
   await importEnvKeys(env);
-  return { agent: match, keyId: `${match}:${hash.slice(0, 8)}` };
+  return caller(match);
 }
 
 export async function isDashboardKey(env: Env, presented: string | null | undefined): Promise<boolean> {
@@ -113,5 +131,3 @@ export async function isDashboardKey(env: Env, presented: string | null | undefi
   const [a, b] = await Promise.all([sha256Hex(presented), sha256Hex(env.DASHBOARD_KEY)]);
   return constantTimeEqual(a, b);
 }
-
-export const DASHBOARD_CALLER: Caller = { agent: 'dashboard', keyId: 'dashboard:admin' };

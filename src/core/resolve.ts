@@ -12,7 +12,9 @@
  *    racing under different names are stopped by the ledger (core/ledger.ts).
  */
 
+import type { HubContext } from '../env';
 import { normalizeContact } from './ledger';
+import { seen, seenEvent } from './team';
 
 export const ENTITY_KINDS = ['organization', 'person', 'product', 'place', 'other'] as const;
 export type EntityKind = (typeof ENTITY_KINDS)[number];
@@ -131,15 +133,19 @@ export interface ResolvedTarget {
  * known (explicit or found in the note), reuse the existing item already
  * recorded for that link with the same verb.
  */
-export async function resolveTarget(db: D1Database, target: string, opts: { url?: string | null; note?: string | null; contact?: string | null } = {}): Promise<ResolvedTarget> {
-  return (await resolveTargets(db, [{ target, ...opts }]))[0]!;
+export async function resolveTarget(ctx: HubContext, target: string, opts: { url?: string | null; note?: string | null; contact?: string | null } = {}): Promise<ResolvedTarget> {
+  return (await resolveTargets(ctx, [{ target, ...opts }]))[0]!;
 }
 
 /**
  * Resolve many targets in ONE database round trip: per item, one alias lookup
  * and (if it has a link) one lookup of items already recorded under that link.
+ * A teammate's private item is never offered as a match, since that would give
+ * away its name; claiming the same thing is still blocked by the ledger.
  */
-export async function resolveTargets(db: D1Database, items: Array<{ target: string; url?: string | null; note?: string | null; contact?: string | null }>): Promise<ResolvedTarget[]> {
+export async function resolveTargets(ctx: HubContext, items: Array<{ target: string; url?: string | null; note?: string | null; contact?: string | null }>): Promise<ResolvedTarget[]> {
+  const db = ctx.env.DB;
+  const me = ctx.team ? [ctx.caller.user] : [];
   const plans = items.map((it) => {
     const [verb, entity, item] = it.target.split(':') as [string, string, string];
     const url = it.url?.trim() || extractUrl(it.note);
@@ -153,13 +159,13 @@ export async function resolveTargets(db: D1Database, items: Array<{ target: stri
     if (p.key) {
       stmts.push(
         db
-          .prepare(`SELECT target FROM actions WHERE url_key = ?1 AND target LIKE ?2 AND status <> 'refused' GROUP BY target ORDER BY MAX(id) DESC LIMIT 10`)
-          .bind(p.key, `${p.verb}:%`),
+          .prepare(`SELECT a.target FROM actions a WHERE a.url_key = ?1 AND a.target LIKE ?2 AND a.status <> 'refused' ${ctx.team ? `AND ${seenEvent('a', '?3')}` : ''} GROUP BY a.target ORDER BY MAX(a.id) DESC LIMIT 10`)
+          .bind(p.key, `${p.verb}:%`, ...me),
       );
     }
     if (p.contact) {
       stmts.push(
-        db.prepare(`SELECT target FROM ledger WHERE contact = ?1 AND target LIKE 'email:%' ORDER BY state IN ('done','in_progress') DESC, id DESC LIMIT 10`).bind(p.contact),
+        db.prepare(`SELECT o.target FROM ledger o WHERE o.contact = ?1 AND o.target LIKE 'email:%' ${ctx.team ? `AND ${seen('o', '?2')}` : ''} ORDER BY o.state IN ('done','in_progress') DESC, o.id DESC LIMIT 10`).bind(p.contact, ...me),
       );
     }
   }

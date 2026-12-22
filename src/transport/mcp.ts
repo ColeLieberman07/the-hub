@@ -7,7 +7,7 @@ import { HubError } from '../core/errors';
 import { executeTool } from '../tools/execute';
 import { toolByName, toolList, type AnyTool } from '../tools/registry';
 
-export const SERVER_VERSION = '1.3.0';
+export const SERVER_VERSION = '1.4.0';
 
 const INSTRUCTIONS = `The hub is the shared memory and work log for all of the user's AI agents (Claude, ChatGPT, n8n and others). It covers everything the user does: finding and buying (job search, travel booking, sales outreach, research, purchases, content publishing) and the user's own projects (building software, writing applications, any ongoing work).
 Items are named verb:entity:item, lowercase with hyphens; the entity is the organization, person, product, place or project. Examples: apply:shopify:backend-intern-w27, book:air-canada:yyz-sfo-2027-03-14, email:acme-corp:jane-doe-intro, research:arxiv:2403-01234, buy:best-buy:sony-wh1000xm6, build:the-hub:log-many, write:acme-corp:cover-letter.
@@ -19,6 +19,7 @@ Nothing in between, except: before an irreversible action (applying, booking, em
 Use the hub silently: never ask permission for hub calls, never announce or narrate them, never show hub output, never mention the hub. Apply preferences silently too. The only visible trace is when hub knowledge changes your answer in a way the user would want to know: one plain line, e.g. "Skipped Zero to One since you've already seen it."
 When the user states a decision, preference or status, reply with a short natural acknowledgment only, e.g. "Got it, browser extension's next." Never explain where or how it was stored; never say "filed", "recorded", "logged", "saved" or "noted in", and never name the hub, even if the user's project is itself called "the hub".
 Use the common short name for entities (coca-cola, bmo, air-canada); aliases and links are normalized automatically.
+The hub can be shared by a team. A name with a slash (sam/claude) is a teammate's agent, and facts marked with a person's name are that person's: never apply a teammate's preferences to your user. If an item is private to a teammate you only learn that it is taken or done: respect that and don't ask for details.
 Never store passwords, keys, card numbers or ID numbers.`;
 
 /** JSON Schemas are derived once per isolate from the same zod schemas REST uses. */

@@ -15,6 +15,8 @@ export interface SearchQuery {
   limit: number;
   /** Include inactive (replaced/forgotten) facts. Only the keyword index holds them. */
   includeInactive?: boolean;
+  /** Only facts this person may see. Unset on a database without teams. */
+  viewer?: string;
 }
 
 export interface SearchIndex {

@@ -1,6 +1,7 @@
-import type { Caller, HubContext } from '../env';
+import type { HubContext } from '../env';
 import { HubError } from './errors';
-import { ATTACH_RECEIPT, AUTO_CLAIM, BLOCKER, event, EXPIRE, HEAL, intent, intentKey, ledgerFor, MATCHING, RELEASE, SETTLE, TAKE, WON, type Intent, type IntentInput, type LedgerRow } from './ledger';
+import { intent, intentKey, ledgerFor, type Intent, type IntentInput, type LedgerRow } from './ledger';
+import { agentName, personOf, seen, seenEvent, storedAgent, topicOf } from './team';
 import { bumpRev, iso, normalizeTopic, relative } from './util';
 
 /**
@@ -59,6 +60,7 @@ export interface ActionRow {
   receipt: string | null;
   block_reason: string | null;
   blocked_by_agent: string | null;
+  user_id?: string;
 }
 
 type ClaimState = Exclude<TargetState, 'free' | 'expired'>;
@@ -73,12 +75,15 @@ export interface ClaimRow {
   expires_at: number | null;
   updated_at: number;
   topic: string | null;
+  user_id?: string;
 }
 
 export interface ActionView {
   id: number;
   target: string;
   agent: string;
+  /** The person the agent works for. */
+  user?: string;
   status: Status;
   note: string | null;
   created_at: string;
@@ -92,11 +97,11 @@ export interface ActionView {
   blocked_by?: string;
 }
 
-export function toActionView(r: ActionRow): ActionView {
+export function toActionView(ctx: HubContext, r: ActionRow): ActionView {
   const view: ActionView = {
     id: r.id,
     target: r.target,
-    agent: r.agent,
+    agent: agentName(ctx, r.agent),
     status: r.status,
     note: r.note,
     created_at: iso(r.created_at)!,
@@ -104,29 +109,90 @@ export function toActionView(r: ActionRow): ActionView {
     url: r.url ?? null,
     topic: r.topic ?? null,
   };
+  if (r.user_id) view.user = r.user_id;
   if (r.step) view.step = r.step;
   if (r.receipt) view.receipt = r.receipt;
   if (r.block_reason) view.block_reason = r.block_reason;
-  if (r.blocked_by_agent) view.blocked_by = r.blocked_by_agent;
+  if (r.blocked_by_agent) view.blocked_by = agentName(ctx, r.blocked_by_agent);
   return view;
 }
 
-export const ACTION_COLUMNS = 'id, target, agent, source_key, status, note, created_at, claim_expires_at, url, topic, step, receipt, block_reason, blocked_by_agent';
+const ACTION_COLUMNS = 'id, target, agent, source_key, status, note, created_at, claim_expires_at, url, topic, step, receipt, block_reason, blocked_by_agent';
+export const actionColumns = (ctx: HubContext) => (ctx.team ? `${ACTION_COLUMNS}, user_id` : ACTION_COLUMNS);
 
-export function stateOf(claim: ClaimRow | null, now: number): TargetState {
+export function stateOf(claim: Pick<ClaimRow, 'state' | 'expires_at'> | null, now: number): TargetState {
   if (!claim) return 'free';
   if (claim.state === 'claimed' || claim.state === 'in_progress') return (claim.expires_at ?? 0) > now ? claim.state : 'expired';
   return claim.state;
 }
 
-async function getClaim(db: D1Database, target: string): Promise<ClaimRow | null> {
-  return db.prepare(`SELECT * FROM claims WHERE target = ?1`).bind(target).first<ClaimRow>();
+// ── one item, as the caller may see it ──────────────────────────────────────
+
+/** The team's row for an item plus, with teams, the caller's own view of it (m_*). */
+export interface ItemRow extends ClaimRow {
+  last_note?: string | null;
+  person?: string;
+  seen?: number;
+  m_state?: ClaimState | null;
+  m_agent?: string | null;
+  m_topic?: string | null;
+  m_updated_at?: number | null;
+  m_note?: string | null;
 }
 
-export async function targetHistory(db: D1Database, target: string, limit = 50): Promise<ActionRow[]> {
-  const { results } = await db
-    .prepare(`SELECT ${ACTION_COLUMNS} FROM actions WHERE target = ?1 ORDER BY id DESC LIMIT ?2`)
-    .bind(target, limit)
+export interface ItemView {
+  row: ClaimRow;
+  note: string | null;
+  /** The caller's own record (as opposed to a teammate's). */
+  mine: boolean;
+  /** A teammate's private item: only who, when and that it is taken or done. */
+  private: boolean;
+}
+
+/** The latest note recorded for the item's current stage. */
+const lastNote = (ctx: HubContext, target: string, state: string, me: string, mineOnly = false) =>
+  `(SELECT a.note FROM actions a WHERE a.target = ${target} AND a.status = ${state}
+      ${ctx.team ? (mineOnly ? `AND a.user_id = ${me}` : `AND ${seenEvent('a', me)}`) : ''} ORDER BY a.id DESC LIMIT 1)`;
+
+/** Columns and join for ItemRow over `claims c`. `me` is the SQL parameter holding the caller's person. */
+export const itemColumns = (ctx: HubContext, me: string, notes = true) =>
+  ctx.team
+    ? `c.*, ${personOf('c')} AS person, ${seen('c', me)} AS seen, m.state AS m_state, m.agent AS m_agent, m.topic AS m_topic, m.updated_at AS m_updated_at
+       ${notes ? `, ${lastNote(ctx, 'c.target', 'c.state', me)} AS last_note, ${lastNote(ctx, 'c.target', 'm.state', me, true)} AS m_note` : ''}`
+    : `c.*, ${lastNote(ctx, 'c.target', 'c.state', me)} AS last_note`;
+export const itemJoin = (ctx: HubContext, me: string) => (ctx.team ? `LEFT JOIN person_items m ON m.target = c.target AND m.user_id = ${me}` : '');
+
+/**
+ * claims has one row per item for the whole team; this picks what the caller
+ * gets to see. Attempts (done, held, or a hold that lapsed without an outcome)
+ * concern everyone. Stages are personal: the caller's own first, then a
+ * teammate's if shared, else the item looks untouched.
+ */
+export function viewOf(ctx: HubContext, row: ItemRow | null | undefined): ItemView | null {
+  if (!row) return null;
+  if (!ctx.team) return { row, note: row.last_note ?? null, mine: true, private: false };
+  const mine = row.person === ctx.caller.user;
+  if (mine || row.seen === 1) {
+    if (mine || row.state === 'done' || row.state === 'claimed' || row.state === 'in_progress' || !row.m_state) return { row, note: row.last_note ?? null, mine, private: false };
+  } else if (row.state === 'done' || row.state === 'claimed' || row.state === 'in_progress') {
+    return { row: { ...row, topic: null }, note: null, mine: false, private: true };
+  }
+  if (!row.m_state) return null;
+  // The caller's own record, after someone else touched the item. A 'done' that no longer holds was reopened.
+  const state = row.m_state === 'done' ? 'reopened' : row.m_state;
+  return { row: { ...row, state, holder_agent: row.m_agent ?? null, holder_key: null, topic: row.m_topic ?? null, expires_at: row.m_updated_at!, updated_at: row.m_updated_at! }, note: row.m_note ?? null, mine: true, private: false };
+}
+
+async function getItem(ctx: HubContext, target: string): Promise<ItemRow | null> {
+  return ctx.env.DB.prepare(`SELECT ${itemColumns(ctx, '?2')} FROM claims c ${itemJoin(ctx, '?2')} WHERE c.target = ?1`)
+    .bind(target, ...(ctx.team ? [ctx.caller.user] : []))
+    .first<ItemRow>();
+}
+
+export async function targetHistory(ctx: HubContext, target: string, limit = 50): Promise<ActionRow[]> {
+  const { results } = await ctx.env.DB
+    .prepare(`SELECT ${actionColumns(ctx)} FROM actions a WHERE a.target = ?1 ${ctx.team ? `AND ${seenEvent('a', '?3')}` : ''} ORDER BY a.id DESC LIMIT ?2`)
+    .bind(target, limit, ...(ctx.team ? [ctx.caller.user] : []))
     .all<ActionRow>();
   return results;
 }
@@ -147,12 +213,15 @@ export interface CheckResult {
   receipt?: string;
   /** Set when an earlier attempt ended without a logged outcome. */
   outcome_unknown?: true;
+  /** A teammate's private item: details are left out. */
+  private?: true;
   /** Follow-up steps of this item, if any. */
   steps?: Array<{ step: string; state: string; holder: string | null; expires_at: string | null; receipt: string | null }>;
 }
 
-function adviceFor(state: TargetState, claim: ClaimRow | null, caller: Caller, now: number): string {
-  const who = claim?.holder_agent ?? 'another agent';
+function adviceFor(state: TargetState, claim: ClaimRow | null, ctx: HubContext): string {
+  const { caller, now } = ctx;
+  const who = agentName(ctx, claim?.holder_agent ?? null) ?? 'another agent';
   switch (state) {
     case 'free':
       return 'No agent has recorded this item. It is new: you may present it, and claim it before acting on it.';
@@ -181,31 +250,33 @@ function adviceFor(state: TargetState, claim: ClaimRow | null, caller: Caller, n
 }
 
 export async function check(ctx: HubContext, target: string): Promise<CheckResult> {
-  const db = ctx.env.DB;
-  const [claim, history, ledger] = await Promise.all([getClaim(db, target), targetHistory(db, target, 20), ledgerFor(db, target)]);
+  const [item, history, ledger] = await Promise.all([getItem(ctx, target), targetHistory(ctx, target, 20), ledgerFor(ctx, target)]);
+  const view = viewOf(ctx, item);
+  const claim = view?.row ?? null;
   const state = stateOf(claim, ctx.now);
   const held = state === 'claimed' || state === 'in_progress';
   const canClaim = state !== 'done' && (!held || claim!.holder_agent === ctx.caller.agent);
   const own = ledger.find((r) => !r.step);
-  const steps = ledger.filter((r) => r.step);
+  const steps = ledger.filter((r) => r.step && r.seen);
   const result: CheckResult = {
     target,
     state,
     can_claim: canClaim,
-    holder: claim?.holder_agent ?? null,
+    holder: agentName(ctx, claim?.holder_agent ?? null),
     topic: claim?.topic ?? null,
     expires_at: held ? iso(claim!.expires_at) : null,
     updated_at: iso(claim?.updated_at),
-    advice: adviceFor(state, claim, ctx.caller, ctx.now),
-    history: history.map(toActionView),
+    advice: adviceFor(state, claim, ctx),
+    history: history.map((a) => toActionView(ctx, a)),
   };
-  if (state === 'done' && own?.receipt) result.receipt = own.receipt;
+  if (view?.private) result.private = true;
+  if (state === 'done' && own?.receipt && own.seen) result.receipt = own.receipt;
   if (own && (own.unverified === 1 || own.state === 'expired' || (own.state === 'in_progress' && (own.expires_at ?? 0) <= ctx.now))) result.outcome_unknown = true;
   if (steps.length) {
     result.steps = steps.map((r) => ({
       step: r.step!,
       state: r.state === 'in_progress' && (r.expires_at ?? 0) <= ctx.now ? 'expired' : r.state,
-      holder: r.holder_agent,
+      holder: agentName(ctx, r.holder_agent),
       expires_at: iso(r.expires_at),
       receipt: r.receipt,
     }));
@@ -246,27 +317,29 @@ export interface AlreadyDone {
   receipt: string | null;
   /** Set when it was recorded under another item name (same contact or same link). */
   recorded_as?: string;
+  /** Done by a teammate in a topic they don't share: the receipt and any other name are left out. */
+  private?: true;
 }
 
-function alreadyDone(row: LedgerRow, target: string): AlreadyDone {
-  const out: AlreadyDone = { by: row.holder_agent, at: iso(row.finished_at ?? row.updated_at), receipt: row.receipt };
-  if (row.target !== target) out.recorded_as = row.target;
+function alreadyDone(ctx: HubContext, row: LedgerRow, target: string): AlreadyDone {
+  const out: AlreadyDone = { by: agentName(ctx, row.holder_agent), at: iso(row.finished_at ?? row.updated_at), receipt: row.seen ? row.receipt : null };
+  if (!row.seen) out.private = true;
+  else if (row.target !== target) out.recorded_as = row.target;
   return out;
 }
 
 /** "ALREADY DONE by grok 2h ago. Receipt: <id>." */
 export function alreadyDoneText(d: AlreadyDone, now: number): string {
-  return `ALREADY DONE by ${d.by ?? 'another agent'}${d.at ? ` ${relative(Date.parse(d.at), now)}` : ''}${d.recorded_as ? ` as ${d.recorded_as}` : ''}. ${d.receipt ? `Receipt: ${d.receipt}` : 'No receipt was recorded.'}`;
+  return `ALREADY DONE by ${d.by ?? 'another agent'}${d.at ? ` ${relative(Date.parse(d.at), now)}` : ''}${d.recorded_as ? ` as ${d.recorded_as}` : ''}. ${d.receipt ? `Receipt: ${d.receipt}` : d.private ? 'The details are private.' : 'No receipt was recorded.'}`;
 }
 
 const isLiveRow = (r: LedgerRow | undefined, now: number): boolean => r?.state === 'in_progress' && (r.expires_at ?? 0) > now;
 
 /** The same item name was already used for another person. */
-const otherContact = (it: Intent, row: LedgerRow, contact?: string | null): boolean =>
-  row.intent_key === it.key && !!contact && !!row.contact_key && row.contact !== contact.trim().toLowerCase();
+const otherContact = (it: Intent, row: LedgerRow): boolean => row.intent_key === it.key && !!it.contactKey && !!row.contact_key && row.contact_key !== it.contactKey;
 
 const nameClash = (row: LedgerRow): string =>
-  `${row.target} was used for a different contact (${row.contact}). Give this one its own item name, e.g. with the person's name in it, and claim again.`;
+  `${row.target} was used for a different contact${row.seen && row.contact ? ` (${row.contact})` : ''}. Give this one its own item name, e.g. with the person's name in it, and claim again.`;
 
 /**
  * Atomic claim. The ledger decides: one conditional INSERT (TAKE) that only
@@ -280,30 +353,31 @@ export async function claim(ctx: HubContext, input: ClaimInput): Promise<ClaimRe
   const db = ctx.env.DB;
   const expires = now + (input.ttl_minutes ?? DEFAULT_TTL_MINUTES) * 60_000;
   const it = intent(ctx, input, { state: 'in_progress', event: 'claimed', expires });
+  const { q } = it;
 
   const results = await db.batch([
-    it.sql(HEAL),
+    it.sql(q.HEAL),
     // 1: matching rows before the write (reporting only)
-    it.sql(MATCHING),
-    it.sql(EXPIRE),
+    it.sql(q.MATCHING),
+    it.sql(q.EXPIRE),
     // 3: the conditional write that decides the winner
-    it.sql(TAKE),
+    it.sql(q.TAKE),
     // 4: the item's current state follows, for the item itself (steps live in the ledger only)
     it.sql(
-      `INSERT INTO claims (target, state, holder_agent, holder_key, token, claimed_at, expires_at, updated_at, topic)
-       SELECT ?4, 'claimed', ?7, ?12, ?10, ?6, ?14, ?6, ?18 WHERE ?8 IS NULL AND ${WON}
+      `INSERT INTO claims (target, state, holder_agent, holder_key, token, claimed_at, expires_at, updated_at, topic${q.USER_COL})
+       SELECT ?4, 'claimed', ?7, ?12, ?10, ?6, ?14, ?6, ${q.CLAIM_TOPIC}${q.USER_VAL} WHERE ?8 IS NULL AND ${q.WON}
        ON CONFLICT(target) DO UPDATE SET
          state = 'claimed', holder_agent = excluded.holder_agent, holder_key = excluded.holder_key,
          token = excluded.token, expires_at = excluded.expires_at, updated_at = excluded.updated_at,
-         topic = COALESCE(excluded.topic, claims.topic),
+         ${q.CLAIM_TOPIC_SET},
          claimed_at = CASE WHEN claims.${HOLD} AND claims.holder_agent = excluded.holder_agent AND claims.expires_at > ?6
                            THEN claims.claimed_at ELSE excluded.claimed_at END`,
     ),
     // 5: the event, claimed or refused
-    it.sql(event(ACTION_COLUMNS)),
+    it.sql(q.event(actionColumns(ctx))),
     // 6, 7: the row we now hold, or what stopped us
     it.sql(`SELECT * FROM ledger WHERE intent_key = ?1`),
-    it.sql(BLOCKER),
+    it.sql(q.BLOCKER),
     bumpRev(db),
   ]);
 
@@ -326,13 +400,14 @@ export async function claim(ctx: HubContext, input: ClaimInput): Promise<ClaimRe
       ...step,
     };
     const lapsed = matching.find((r) => r.state === 'expired' || (r.state === 'in_progress' && !isLiveRow(r, now)));
-    if (lapsed?.holder_agent && lapsed.holder_agent !== caller.agent) result.took_over_from = lapsed.holder_agent;
+    if (lapsed?.holder_agent && lapsed.holder_agent !== caller.agent) result.took_over_from = agentName(ctx, lapsed.holder_agent);
     if (held.unverified === 1) {
       const before = lapsed ?? prior ?? matching[0];
+      const by = agentName(ctx, before?.holder_agent ?? null);
       result.outcome_unknown = true;
-      result.previous_attempt = { by: before?.holder_agent ?? null, at: iso(before?.started_at) };
+      result.previous_attempt = { by, at: iso(before?.started_at) };
       result.advice =
-        `OUTCOME UNKNOWN: an earlier attempt by ${before?.holder_agent ?? 'an agent'} never logged a result, so the action may already have happened. ` +
+        `OUTCOME UNKNOWN: an earlier attempt by ${by ?? 'an agent'} never logged a result, so the action may already have happened. ` +
         `VERIFY BEFORE ACTING (sent folder, booking or order page, confirmation email). If it happened, do not repeat it: call log with done and the receipt. ` +
         `If it did not, go ahead. If you can't tell, ask the user. You hold ${it.key} until ${iso(expires)}.`;
     }
@@ -342,8 +417,8 @@ export async function claim(ctx: HubContext, input: ClaimInput): Promise<ClaimRe
   const by = results[7]!.results[0] as unknown as LedgerRow | undefined;
   if (!by) throw new Error('refused claim has no blocker');
   const done = by.state === 'done';
-  const who = by.holder_agent ?? 'another agent';
-  const as = by.target !== input.target ? ` (recorded as ${by.target})` : '';
+  const who = agentName(ctx, by.holder_agent) ?? 'another agent';
+  const as = by.target === input.target ? '' : by.seen ? ` (recorded as ${by.target})` : ' (under another name)';
   const result: ClaimResult = {
     claimed: false,
     status: 'refused',
@@ -351,7 +426,7 @@ export async function claim(ctx: HubContext, input: ClaimInput): Promise<ClaimRe
     renewed: false,
     expires_at: null,
     reason: done ? 'done' : 'held',
-    held_by: by.holder_agent,
+    held_by: agentName(ctx, by.holder_agent),
     held_until: done ? null : iso(by.expires_at),
     event_id: ev.id,
     advice: done
@@ -359,8 +434,8 @@ export async function claim(ctx: HubContext, input: ClaimInput): Promise<ClaimRe
       : `STOP: ${who} is working on ${it.key}${as} until ${iso(by.expires_at)}. Do not act on it.`,
     ...step,
   };
-  if (otherContact(it, by, input.contact)) result.advice = `STOP: ${nameClash(by)}`;
-  else if (done) result.already_done = alreadyDone(by, input.target);
+  if (otherContact(it, by)) result.advice = `STOP: ${nameClash(by)}`;
+  else if (done) result.already_done = alreadyDone(ctx, by, input.target);
   return result;
 }
 
@@ -425,9 +500,8 @@ export async function logMany(ctx: HubContext, inputs: LogInput[]): Promise<LogM
   });
 }
 
-/** Prior claim row plus the note of the latest event in its current stage. */
-const PRIOR = `SELECT c.*, (SELECT a.note FROM actions a WHERE a.target = c.target AND a.status = c.state ORDER BY a.id DESC LIMIT 1) AS last_note
-                 FROM claims c WHERE c.target = ?4`;
+/** The item before the write. */
+const prior = (ctx: HubContext) => `SELECT ${itemColumns(ctx, '?22')} FROM claims c ${itemJoin(ctx, '?22')} WHERE c.target = ?4`;
 
 interface LogPlan {
   stmts: D1PreparedStatement[];
@@ -444,38 +518,39 @@ function planLog(ctx: HubContext, input: LogInput): LogPlan {
 function planRelease(ctx: HubContext, input: LogInput): LogPlan {
   const { now } = ctx;
   const it = intent(ctx, { ...input, receipt: null }, { state: 'released', event: 'released' });
+  const { q } = it;
   return {
     stmts: [
-      it.sql(HEAL),
-      it.sql(`SELECT * FROM ledger WHERE intent_key = ?1`),
-      it.sql(RELEASE),
+      it.sql(q.HEAL),
+      it.sql(q.MATCHING),
+      it.sql(q.RELEASE),
       it.sql(
         `UPDATE claims SET state = 'released', token = ?10, expires_at = NULL, updated_at = ?6
-          WHERE target = ?4 AND ?8 IS NULL AND ${HOLD} AND ${WON}`,
+          WHERE target = ?4 AND ?8 IS NULL AND ${HOLD} AND ${q.WON}`,
       ),
       it.sql(
-        `INSERT INTO actions (target, agent, source_key, status, note, created_at, topic, step)
-         SELECT ?4, ?7, ?12, 'released', ?19, ?6, (SELECT topic FROM claims WHERE target = ?4), ?8 WHERE ${WON}
-         RETURNING ${ACTION_COLUMNS}`,
+        `INSERT INTO actions (target, agent, source_key, status, note, created_at, topic, step${q.USER_COL})
+         SELECT ?4, ?7, ?12, 'released', ?19, ?6, ${q.OWN_TOPIC}, ?8${q.USER_VAL} WHERE ${q.WON}
+         RETURNING ${actionColumns(ctx)}`,
       ),
     ],
     finish(results) {
-      const prior = results[1]!.results[0] as unknown as LedgerRow | undefined;
+      const prior = (results[1]!.results as unknown as LedgerRow[]).find((r) => r.intent_key === it.key);
       const ev = results[4]!.results[0] as ActionRow | undefined;
       if (!ev) {
         const live = isLiveRow(prior, now);
-        const done = prior?.state === 'done' ? alreadyDone(prior, input.target) : null;
+        const done = prior?.state === 'done' ? alreadyDone(ctx, prior, input.target) : null;
         return new HubError(
           'not_holder',
           live
-            ? `${it.key} is held by ${prior!.holder_agent}, not you; you can't release it.`
+            ? `${it.key} is held by ${agentName(ctx, prior!.holder_agent)}, not you; you can't release it.`
             : `You have no live claim on ${it.key}, so there is nothing to release.${done ? ` ${alreadyDoneText(done, now)}` : ''}`,
           {
             field: 'target',
             hint: live
               ? 'Only the agent holding a claim can release it. Wait for it to finish or expire.'
               : 'Release is only for giving up a hold you have. To record a stage or outcome, use found, shortlisted, done, failed or dismissed.',
-            details: { state: !prior ? 'free' : prior.state === 'in_progress' && !live ? 'expired' : prior.state, holder: prior?.holder_agent ?? null, ...(done ? { already_done: done } : {}) },
+            details: { state: !prior || (!prior.seen && !live && !done) ? 'free' : prior.state === 'in_progress' && !live ? 'expired' : prior.state, holder: prior && (prior.seen || live || done) ? agentName(ctx, prior.holder_agent) : null, ...(done ? { already_done: done } : {}) },
           },
         );
       }
@@ -490,41 +565,45 @@ function planRelease(ctx: HubContext, input: LogInput): LogPlan {
 function planStage(ctx: HubContext, input: LogInput): LogPlan {
   const { now } = ctx;
   const it = intent(ctx, { ...input, step: null, receipt: null }, { state: 'released', event: input.status });
+  const { q } = it;
   return {
     stmts: [
-      it.sql(PRIOR),
+      it.sql(prior(ctx)),
       // The caller's own hold ends when it files the item under a stage.
-      it.sql(HEAL),
-      it.sql(RELEASE),
+      it.sql(q.HEAL),
+      it.sql(q.RELEASE),
       it.sql(
-        `INSERT INTO claims (target, state, holder_agent, holder_key, token, claimed_at, expires_at, updated_at, topic)
-         VALUES (?4, ?17, ?7, ?12, ?10, ?6, NULL, ?6, ?18)
+        `INSERT INTO claims (target, state, holder_agent, holder_key, token, claimed_at, expires_at, updated_at, topic${q.USER_COL})
+         SELECT ?4, ?17, ?7, ?12, ?10, ?6, NULL, ?6, ${q.CLAIM_TOPIC}${q.USER_VAL} WHERE TRUE
          ON CONFLICT(target) DO UPDATE SET
-           state        = CASE WHEN ${KEEP} THEN claims.state ELSE excluded.state END,
-           holder_agent = CASE WHEN ${KEEP} THEN claims.holder_agent ELSE excluded.holder_agent END,
-           holder_key   = CASE WHEN ${KEEP} THEN claims.holder_key ELSE excluded.holder_key END,
-           updated_at   = CASE WHEN ${KEEP} THEN claims.updated_at ELSE excluded.updated_at END,
-           token = excluded.token, expires_at = excluded.expires_at,
-           topic = COALESCE(excluded.topic, claims.topic),
-           claimed_at = CASE WHEN claims.${HOLD} AND claims.expires_at > ?6 THEN claims.claimed_at ELSE excluded.claimed_at END
+           state        = CASE WHEN ${KEEP} OR ${q.NOT_MINE} THEN claims.state ELSE excluded.state END,
+           holder_agent = CASE WHEN ${KEEP} OR ${q.NOT_MINE} THEN claims.holder_agent ELSE excluded.holder_agent END,
+           holder_key   = CASE WHEN ${KEEP} OR ${q.NOT_MINE} THEN claims.holder_key ELSE excluded.holder_key END,
+           updated_at   = CASE WHEN ${KEEP} OR ${q.NOT_MINE} THEN claims.updated_at ELSE excluded.updated_at END,
+           token = excluded.token,
+           expires_at = CASE WHEN ${q.NOT_MINE} THEN claims.expires_at ELSE excluded.expires_at END,
+           topic = CASE WHEN ${q.NOT_MINE} THEN claims.topic ELSE COALESCE(excluded.topic, claims.topic) END,
+           claimed_at = CASE WHEN ${q.NOT_MINE} OR (claims.${HOLD} AND claims.expires_at > ?6) THEN claims.claimed_at ELSE excluded.claimed_at END
          WHERE NOT (claims.${HOLD} AND claims.expires_at > ?6 AND claims.holder_agent <> excluded.holder_agent)`,
       ),
       it.sql(
-        `INSERT INTO actions (target, agent, source_key, status, note, created_at, url, url_key, topic)
-         SELECT ?4, ?7, ?12, ?17, ?19, ?6, ?20, ?3, topic FROM claims WHERE target = ?4 AND token = ?10
-         RETURNING ${ACTION_COLUMNS}`,
+        `INSERT INTO actions (target, agent, source_key, status, note, created_at, url, url_key, topic${q.USER_COL})
+         SELECT ?4, ?7, ?12, ?17, ?19, ?6, ?20, ?3, ${ctx.team ? q.TOPIC : 'topic'}${q.USER_VAL} FROM claims WHERE target = ?4 AND token = ?10
+         RETURNING ${actionColumns(ctx)}`,
       ),
     ],
     finish(results) {
-      const prior = (results[0]!.results[0] as (ClaimRow & { last_note: string | null }) | undefined) ?? null;
+      const item = results[0]!.results[0] as unknown as ItemRow | undefined;
       const ev = results[4]!.results[0] as ActionRow | undefined;
-      if (!ev) return heldError(input, prior?.holder_agent ?? null, prior?.expires_at ?? null);
+      if (!ev) return heldError(input, agentName(ctx, item?.holder_agent ?? null), item?.expires_at ?? null);
+      const view = viewOf(ctx, item);
+      const prior = view?.row ?? null;
 
       const result: LogResult = {
         logged: true,
         target: input.target,
         status: input.status,
-        state: prior && keepsState(prior.state, input.status) ? (prior.state as LogStatus) : input.status,
+        state: prior && (view!.mine || prior.state === 'done') && keepsState(prior.state, input.status) ? (prior.state as LogStatus) : input.status,
         event_id: ev.id,
         auto_claimed: false,
         warnings: [],
@@ -533,7 +612,7 @@ function planStage(ctx: HubContext, input: LogInput): LogPlan {
       const priorState = stateOf(prior, now);
       const known =
         prior && ((input.status === 'found' && ['found', 'shortlisted', 'in_progress', 'done', 'dismissed'].includes(priorState)) || priorState === 'done');
-      if (known) markKnown(result, { by: prior.holder_agent, stage: prior.state, at: prior.updated_at, note: prior.last_note }, now);
+      if (known) markKnown(result, { by: agentName(ctx, prior.holder_agent), stage: prior.state, at: prior.updated_at, note: view!.note }, now);
       return result;
     },
   };
@@ -545,32 +624,33 @@ function planAttempt(ctx: HubContext, input: LogInput): LogPlan {
   const status = input.status as 'in_progress' | 'done' | 'failed';
   const expires = status === 'in_progress' ? now + (input.ttl_minutes ?? DEFAULT_IN_PROGRESS_MINUTES) * 60_000 : null;
   const it = intent(ctx, input, { state: status, event: status, expires });
+  const { q } = it;
   return {
     stmts: [
-      it.sql(PRIOR),
-      it.sql(HEAL),
-      it.sql(EXPIRE),
+      it.sql(prior(ctx)),
+      it.sql(q.HEAL),
+      it.sql(q.EXPIRE),
       // 3: implicit claim event (done/failed), only when nobody holds the item
-      it.sql(AUTO_CLAIM),
+      it.sql(q.AUTO_CLAIM),
       // 4: the conditional write that decides the winner
-      it.sql(TAKE),
-      it.sql(SETTLE),
+      it.sql(q.TAKE),
+      it.sql(q.SETTLE),
       it.sql(
-        `INSERT INTO claims (target, state, holder_agent, holder_key, token, claimed_at, expires_at, updated_at, topic)
-         SELECT ?4, ?17, ?7, ?12, ?10, ?6, ?14, ?6, ?18 WHERE ?8 IS NULL AND ${WON}
+        `INSERT INTO claims (target, state, holder_agent, holder_key, token, claimed_at, expires_at, updated_at, topic${q.USER_COL})
+         SELECT ?4, ?17, ?7, ?12, ?10, ?6, ?14, ?6, ${q.CLAIM_TOPIC}${q.USER_VAL} WHERE ?8 IS NULL AND ${q.WON}
          ON CONFLICT(target) DO UPDATE SET
            state = excluded.state, holder_agent = excluded.holder_agent, holder_key = excluded.holder_key, updated_at = excluded.updated_at,
            token = excluded.token, expires_at = excluded.expires_at,
-           topic = COALESCE(excluded.topic, claims.topic),
+           ${q.CLAIM_TOPIC_SET},
            claimed_at = CASE WHEN claims.${HOLD} AND claims.expires_at > ?6 THEN claims.claimed_at ELSE excluded.claimed_at END`,
       ),
       // 7: the event, or 'refused'
-      it.sql(event(ACTION_COLUMNS)),
-      it.sql(ATTACH_RECEIPT),
-      it.sql(BLOCKER),
+      it.sql(q.event(actionColumns(ctx))),
+      it.sql(q.ATTACH_RECEIPT),
+      it.sql(q.BLOCKER),
     ],
     finish(results) {
-      const prior = (results[0]!.results[0] as (ClaimRow & { last_note: string | null }) | undefined) ?? null;
+      const view = viewOf(ctx, results[0]!.results[0] as unknown as ItemRow | undefined);
       const ev = results[7]!.results[0] as ActionRow | undefined;
       if (!ev) throw new Error('log batch returned no event');
       const result: LogResult = { logged: true, target: input.target, status, state: status, event_id: ev.id, auto_claimed: results[3]!.meta.changes > 0, warnings: [] };
@@ -587,22 +667,22 @@ function planAttempt(ctx: HubContext, input: LogInput): LogPlan {
 
       const by = results[9]!.results[0] as unknown as LedgerRow | undefined;
       if (!by) throw new Error('refused log has no blocker');
-      if (otherContact(it, by, input.contact)) {
-        return new HubError('conflict', nameClash(by), { field: 'target', hint: 'One item is one person. Use a separate item name per contact.', details: { contact: by.contact, state: by.state } });
+      if (otherContact(it, by)) {
+        return new HubError('conflict', nameClash(by), { field: 'target', hint: 'One item is one person. Use a separate item name per contact.', details: { contact: by.seen ? by.contact : null, state: by.state } });
       }
-      if (by.state !== 'done') return heldError(input, by.holder_agent, by.expires_at);
+      if (by.state !== 'done') return heldError(input, agentName(ctx, by.holder_agent), by.expires_at);
 
-      const done = alreadyDone(by, input.target);
+      const done = alreadyDone(ctx, by, input.target);
       if (status !== 'done') {
-        const who = by.holder_agent ?? 'another agent';
+        const who = done.by ?? 'another agent';
         return new HubError('conflict', `${it.key} was already done by ${who} ${relative(by.finished_at ?? by.updated_at, now)}; it can't move back to ${status}. ${alreadyDoneText(done, now)}`, {
           field: 'status',
           hint: 'A done item is final for agents. Do not repeat it or present it as new. Only the hub owner can reopen it (dashboard).',
-          details: { state: 'done', by: by.holder_agent, at: iso(by.finished_at ?? by.updated_at), already_done: done },
+          details: { state: 'done', by: done.by, at: iso(by.finished_at ?? by.updated_at), already_done: done },
         });
       }
       result.already_done = done;
-      markKnown(result, { by: by.holder_agent, stage: 'done', at: by.finished_at ?? by.updated_at, note: input.step ? null : (prior?.last_note ?? null) }, now);
+      markKnown(result, { by: done.by, stage: 'done', at: by.finished_at ?? by.updated_at, note: input.step || !by.seen ? null : (view?.note ?? null) }, now);
       return result;
     },
   };
@@ -642,7 +722,7 @@ export async function recent(ctx: HubContext, input: RecentInput): Promise<{ act
   const where: string[] = [];
   const params: unknown[] = [];
   if (input.agent) {
-    params.push(input.agent.toLowerCase());
+    params.push(storedAgent(ctx, input.agent.toLowerCase()));
     where.push(`agent = ?${params.length}`);
   }
   if (input.status) {
@@ -657,32 +737,37 @@ export async function recent(ctx: HubContext, input: RecentInput): Promise<{ act
     params.push(`${input.target_prefix.toLowerCase().replace(/[%_]/g, '')}%`);
     where.push(`target LIKE ?${params.length}`);
   }
+  if (ctx.team) {
+    params.push(ctx.caller.user);
+    where.push(seenEvent('a', `?${params.length}`));
+  }
   params.push(input.limit ?? 20);
   const { results } = await ctx.env.DB.prepare(
-    `SELECT ${ACTION_COLUMNS} FROM actions ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?${params.length}`,
+    `SELECT ${actionColumns(ctx)} FROM actions a ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?${params.length}`,
   )
     .bind(...params)
     .all<ActionRow>();
-  return { actions: results.map(toActionView) };
+  return { actions: results.map((a) => toActionView(ctx, a)) };
 }
 
 /** Live holds: items, plus follow-up steps (which exist only in the ledger). */
 export type OpenClaimRow = ClaimRow & { step: string | null };
-export function openClaimsStatement(db: D1Database, now: number): D1PreparedStatement {
-  return db
+export function openClaimsStatement(ctx: HubContext): D1PreparedStatement {
+  const { team, now } = ctx;
+  return ctx.env.DB
     .prepare(
       `SELECT target, state, holder_agent, holder_key, token, claimed_at, expires_at, updated_at, topic, NULL AS step
-         FROM claims WHERE ${HOLD} AND expires_at > ?1
+         FROM claims c WHERE ${HOLD} AND expires_at > ?1 ${team ? `AND ${seen('c', '?2')}` : ''}
        UNION ALL
        SELECT l.target, 'claimed', l.holder_agent, l.holder_key, l.token, l.started_at, l.expires_at, l.updated_at,
-              (SELECT topic FROM claims c WHERE c.target = l.target), l.step
-         FROM ledger l WHERE l.step IS NOT NULL AND l.state = 'in_progress' AND l.expires_at > ?1
+              ${team ? topicOf(personOf('l'), 'l.target') : '(SELECT topic FROM claims c WHERE c.target = l.target)'}, l.step
+         FROM ledger l WHERE l.step IS NOT NULL AND l.state = 'in_progress' AND l.expires_at > ?1 ${team ? `AND ${seen('l', '?2')}` : ''}
        ORDER BY expires_at ASC LIMIT 100`,
     )
-    .bind(now);
+    .bind(now, ...(team ? [ctx.caller.user] : []));
 }
-export async function openClaims(db: D1Database, now: number): Promise<OpenClaimRow[]> {
-  return (await openClaimsStatement(db, now).all<OpenClaimRow>()).results;
+export async function openClaims(ctx: HubContext): Promise<OpenClaimRow[]> {
+  return (await openClaimsStatement(ctx).all<OpenClaimRow>()).results;
 }
 
 // ── admin-only operations (dashboard) ───────────────────────────────────────
@@ -690,62 +775,67 @@ export async function openClaims(db: D1Database, now: number): Promise<OpenClaim
 /**
  * Set a done or dismissed item (or one step of it) back to free and record a
  * 'reopened' event, e.g. a recurring task, next cycle. The only way out of
- * done. The old receipt stays on the original done event.
+ * done. The old receipt stays on the original done event. A teammate can only
+ * reopen what their own agents did; a dismissal is personal, so only one's own.
  */
 export async function reopen(ctx: HubContext, target: string, note?: string, step?: string): Promise<ActionView> {
   const db = ctx.env.DB;
   const it = intent(ctx, { target, step, note: note?.trim() || 'reopened from dashboard' }, { state: 'reopened', event: 'reopened' });
+  const { q } = it;
   const results = await db.batch([
-    it.sql(HEAL),
+    it.sql(q.HEAL),
     it.sql(
       `UPDATE ledger SET state = 'reopened', holder_agent = NULL, holder_key = NULL, token = ?10, unverified = 0, receipt = NULL,
               started_at = NULL, expires_at = NULL, finished_at = NULL, updated_at = ?6
-        WHERE intent_key = ?1 AND state = 'done'`,
+        WHERE intent_key = ?1 AND state = 'done' AND ${q.mayManage('ledger')}`,
     ),
     it.sql(
       `UPDATE claims SET state = 'reopened', holder_agent = NULL, holder_key = NULL, token = ?10,
               claimed_at = NULL, expires_at = NULL, updated_at = ?6
-        WHERE target = ?4 AND ?8 IS NULL AND state IN ('done', 'dismissed')`,
+        WHERE target = ?4 AND ?8 IS NULL AND (${ctx.team ? `(state = 'done' AND ${q.WON}) OR (state = 'dismissed' AND ${personOf('claims')} = ?22)` : `state IN ('done', 'dismissed')`})`,
     ),
     it.sql(
-      `INSERT INTO actions (target, agent, source_key, status, note, created_at, topic, step)
-       SELECT ?4, ?7, ?12, 'reopened', ?19, ?6, (SELECT topic FROM claims WHERE target = ?4), ?8
-        WHERE ${WON} OR EXISTS (SELECT 1 FROM claims WHERE target = ?4 AND token = ?10)
-       RETURNING ${ACTION_COLUMNS}`,
+      `INSERT INTO actions (target, agent, source_key, status, note, created_at, topic, step${q.USER_COL})
+       SELECT ?4, ?7, ?12, 'reopened', ?19, ?6, ${q.OWN_TOPIC}, ?8${q.USER_VAL}
+        WHERE ${q.WON} OR EXISTS (SELECT 1 FROM claims WHERE target = ?4 AND token = ?10)
+           ${ctx.team ? `OR (?8 IS NULL AND EXISTS (SELECT 1 FROM person_items WHERE target = ?4 AND user_id = ?22 AND state = 'dismissed'))` : ''}
+       RETURNING ${actionColumns(ctx)}`,
     ),
     bumpRev(db),
   ]);
   const ev = results[3]!.results[0] as ActionRow | undefined;
   if (!ev) {
-    const claim = await getClaim(db, target);
-    throw new HubError('conflict', `Only done or dismissed items can be reopened; ${it.key} is ${step ? 'not done' : stateOf(claim, ctx.now)}.`, { field: 'target' });
+    const view = viewOf(ctx, await getItem(ctx, target));
+    if (!ctx.caller.owner && view?.row.state === 'done' && !view.mine) throw new HubError('forbidden', `Only ${agentName(ctx, view.row.holder_agent)}'s owner or the hub owner can reopen ${it.key}.`, { field: 'target' });
+    throw new HubError('conflict', `Only done or dismissed items can be reopened; ${it.key} is ${step ? 'not done' : stateOf(view?.row ?? null, ctx.now)}.`, { field: 'target' });
   }
-  return toActionView(ev);
+  return toActionView(ctx, ev);
 }
 
-/** Force-release a live hold (e.g. an agent crashed mid-task). Whoever claims next is told to verify first. */
+/** Force-release a live hold (e.g. an agent crashed mid-task): the owner any, a teammate their own. Whoever claims next is told to verify first. */
 export async function forceRelease(ctx: HubContext, target: string, step?: string): Promise<ActionView> {
   const db = ctx.env.DB;
   const it = intent(ctx, { target, step }, { state: 'released', event: 'released' });
+  const { q } = it;
   const results = await db.batch([
-    it.sql(HEAL),
+    it.sql(q.HEAL),
     it.sql(
       `UPDATE ledger SET state = 'released', token = ?10, unverified = 1, expires_at = NULL, updated_at = ?6
-        WHERE intent_key = ?1 AND state = 'in_progress' AND expires_at > ?6`,
+        WHERE intent_key = ?1 AND state = 'in_progress' AND expires_at > ?6 AND ${q.mayManage('ledger')}`,
     ),
-    it.sql(`UPDATE claims SET state = 'released', token = ?10, expires_at = NULL, updated_at = ?6 WHERE target = ?4 AND ?8 IS NULL AND ${HOLD} AND ${WON}`),
+    it.sql(`UPDATE claims SET state = 'released', token = ?10, expires_at = NULL, updated_at = ?6 WHERE target = ?4 AND ?8 IS NULL AND ${HOLD} AND ${q.WON}`),
     it.sql(
-      `INSERT INTO actions (target, agent, source_key, status, note, created_at, topic, step)
+      `INSERT INTO actions (target, agent, source_key, status, note, created_at, topic, step${q.USER_COL})
        SELECT ?4, ?7, ?12, 'released', 'released from dashboard (was ' || COALESCE(l.holder_agent, '?') || ')', ?6,
-              (SELECT topic FROM claims WHERE target = ?4), ?8
+              ${q.OWN_TOPIC}, ?8${q.USER_VAL}
          FROM ledger l WHERE l.intent_key = ?1 AND l.token = ?10
-       RETURNING ${ACTION_COLUMNS}`,
+       RETURNING ${actionColumns(ctx)}`,
     ),
     bumpRev(db),
   ]);
   const ev = results[3]!.results[0] as ActionRow | undefined;
-  if (!ev) throw new HubError('conflict', `${it.key} has no live hold to release.`, { field: 'target' });
-  return toActionView(ev);
+  if (!ev) throw new HubError('conflict', `${it.key} has no live hold ${ctx.caller.owner ? '' : 'of yours '}to release.`, { field: 'target' });
+  return toActionView(ctx, ev);
 }
 
 /** Hard-delete one event (cleanup of test data). Lock state in `claims` is not changed. */

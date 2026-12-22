@@ -98,7 +98,7 @@ const receipt = z
 
 /** Validate format, then canonicalize entity alias and link. */
 async function resolve(ctx: HubContext, raw: string, url?: string, note?: string, person?: string): Promise<ResolvedTarget> {
-  return resolveTarget(ctx.env.DB, assertTarget(raw), { url, note, contact: person });
+  return resolveTarget(ctx, assertTarget(raw), { url, note, contact: person });
 }
 
 function withResolution<T extends Record<string, unknown>>(data: T, r: ResolvedTarget): T & { resolution?: Omit<ResolvedTarget, 'url_key'> } {
@@ -248,6 +248,7 @@ export const tools = [
       const lines = [`${r.target}: ${r.state.toUpperCase()}${r.holder ? ` (${r.holder})` : ''}. ${r.advice}`];
       const note = describeResolution(res);
       if (note) lines.unshift(note);
+      if (r.private) lines.push('This is private work of a teammate; no details are available.');
       if (r.receipt) lines.push(`Receipt: ${r.receipt}`);
       if (r.outcome_unknown) lines.push('OUTCOME UNKNOWN: an earlier attempt never logged a result. Verify whether it happened before acting.');
       if (r.steps) lines.push(...r.steps.map((s) => `Step ${s.step}: ${s.state.toUpperCase()}${s.holder ? ` (${s.holder})` : ''}${s.receipt ? ` receipt: ${s.receipt}` : ''}`));
@@ -339,7 +340,7 @@ export const tools = [
       const head = dup
         ? `ALREADY ${(dup.stage === 'done' || dup.stage === 'found') && (r.status === 'found' || r.status === 'done') ? 'FOUND' : dup.stage.toUpperCase().replace('_', ' ')} by ${dup.by} ${dup.ago}: ${r.target}${dup.note ? ` ("${clip(dup.note, 100)}")` : ''}. ${r.already_done ? 'Not done again; the repeat is' : 'Recorded again as'} event #${r.event_id}${r.state !== r.status ? `; the item stays ${r.state.toUpperCase()}` : ''}.`
         : `Logged ${r.status.toUpperCase().replace('_', ' ')} for ${r.target} (event #${r.event_id})${r.expires_at ? `, held until ${r.expires_at}` : ''}.`;
-      const text = [describeResolution(res), head, r.already_done ? alreadyDoneText(r.already_done, ctx.now) : null, ...warningLines(r.warnings.filter((w) => w.code !== 'already_found'))].filter(Boolean).join('\n');
+      const text = [describeResolution(res), head, r.receipt ? `Receipt: ${r.receipt}` : null, r.already_done ? alreadyDoneText(r.already_done, ctx.now) : null, ...warningLines(r.warnings.filter((w) => w.code !== 'already_found'))].filter(Boolean).join('\n');
       return { data: withResolution(r as unknown as Record<string, unknown>, res), text };
     },
   }),
@@ -384,7 +385,7 @@ export const tools = [
     },
     async run(ctx, input) {
       const items = input.items.map((it) => ({ ...it, target: assertTarget(it.target), topic: it.topic ?? input.topic }));
-      const resolved = await resolveTargets(ctx.env.DB, items.map((it) => ({ target: it.target, url: it.url, note: it.note, contact: it.contact })));
+      const resolved = await resolveTargets(ctx, items.map((it) => ({ target: it.target, url: it.url, note: it.note, contact: it.contact })));
       const out = await logMany(
         ctx,
         items.map((it, i) => ({ ...it, target: resolved[i]!.target, url: resolved[i]!.url, url_key: resolved[i]!.url_key })),
@@ -406,7 +407,7 @@ export const tools = [
             ? `${alreadyDoneText(r.already_done, ctx.now)} (${r.target}${renamed})`
             : dup
             ? `ALREADY ${dup.stage.toUpperCase().replace('_', ' ')} by ${dup.by} ${dup.ago}: ${r.target}${renamed}${r.state !== r.status ? ` (stays ${r.state})` : ''}`
-            : `${r.status.toUpperCase().replace('_', ' ')} ${r.target}${renamed}${r.expires_at ? ` until ${r.expires_at}` : ''}`,
+            : `${r.status.toUpperCase().replace('_', ' ')} ${r.target}${renamed}${r.expires_at ? ` until ${r.expires_at}` : ''}${r.receipt ? ` receipt: ${r.receipt}` : ''}`,
         );
       });
       lines.unshift(`Logged ${logged}/${out.length}.`);

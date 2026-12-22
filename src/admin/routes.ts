@@ -1,11 +1,14 @@
 import { Hono } from 'hono';
+import { requireOwner } from './access';
 import { agentsAdmin } from './agents';
+import { teamAdmin } from './team';
 import { emailAdmin } from '../email/routes';
 import { importEnvKeys } from '../auth/keys';
-import { ACTION_COLUMNS, check, deleteAction, forceRelease, openClaims, reopen, targetHistory, toActionView, type ActionRow } from '../core/actions';
+import { actionColumns, check, deleteAction, forceRelease, openClaims, reopen, targetHistory, toActionView, type ActionRow } from '../core/actions';
 import { HubError } from '../core/errors';
 import { DUPLICATE } from '../core/ledger';
-import { forget, memoryChain, reindexAll, toView, type MemoryRow } from '../core/memory';
+import { andVisible, forget, memoryChain, memoryColumns, meParam, reindexAll, toView, type MemoryRow } from '../core/memory';
+import { agentName, personOf, seenEvent } from '../core/team';
 import { assertTarget } from '../core/targets';
 import { ENTITY_KINDS, listAliases, type EntityKind } from '../core/resolve';
 import { bumpRev, iso } from '../core/util';
@@ -24,13 +27,23 @@ export const admin = new Hono<AdminEnv>();
 /** Secret-based keys are imported once per isolate, so agents show up before their first call. */
 let imported = false;
 
-async function agentsWithSeen(env: Env) {
+/** The caller's own agents. */
+async function agentsWithSeen(ctx: HubContext) {
+  const { env, caller } = ctx;
+  if (!caller.owner) {
+    const { results } = await env.DB.prepare(
+      `SELECT a.name, a.color, a.status, s.last_seen_at, s.last_tool FROM member_agents a LEFT JOIN agent_seen s ON s.agent = a.id WHERE a.user_id = ?1 ORDER BY a.name`,
+    )
+      .bind(caller.user)
+      .all<{ name: string; color: string; status: string; last_seen_at: number | null; last_tool: string | null }>();
+    return results.map((r) => ({ agent: r.name, configured: r.status === 'active', color: r.color, status: r.status, last_seen_at: iso(r.last_seen_at), last_tool: r.last_tool }));
+  }
   if (!imported) {
     imported = true;
     await importEnvKeys(env).catch(() => (imported = false));
   }
   const [{ results: seenRows }, { results: rows }] = await Promise.all([
-    env.DB.prepare(`SELECT agent, last_seen_at, last_tool FROM agent_seen`).all<{ agent: string; last_seen_at: number; last_tool: string | null }>(),
+    env.DB.prepare(`SELECT agent, last_seen_at, last_tool FROM agent_seen WHERE instr(agent, '/') = 0`).all<{ agent: string; last_seen_at: number; last_tool: string | null }>(),
     env.DB.prepare(`SELECT name, color, status FROM agents`).all<{ name: string; color: string; status: string }>(),
   ]);
   const seen = new Map(seenRows.map((r) => [r.agent, r]));
@@ -47,36 +60,40 @@ async function agentsWithSeen(env: Env) {
 }
 
 admin.route('/agents', agentsAdmin);
+admin.route('/team', teamAdmin);
+admin.use('/email', requireOwner);
+admin.use('/email/*', requireOwner);
 admin.route('/email', emailAdmin);
 
 admin.get('/pulse', async (c) => {
   const env = c.env;
-  const [rev, agents] = await Promise.all([env.DB.prepare(`SELECT v FROM meta WHERE k = 'rev'`).first<number>('v'), agentsWithSeen(env)]);
+  const [rev, agents] = await Promise.all([env.DB.prepare(`SELECT v FROM meta WHERE k = 'rev'`).first<number>('v'), agentsWithSeen(c.get('ctx'))]);
   return c.json({ ok: true, rev: rev ?? 0, now: iso(Date.now()), agents });
 });
 
 admin.get('/snapshot', async (c) => {
-  const env = c.env;
-  const now = Date.now();
+  const ctx = c.get('ctx');
+  const { env, now } = ctx;
+  const me = meParam(ctx);
+  const andSeen = (n: number) => (ctx.team ? `AND ${seenEvent('a', `?${n}`)}` : '');
   const dayStartParam = Number(c.req.query('day_start'));
   const dayStart = Number.isFinite(dayStartParam) && dayStartParam > 0 ? dayStartParam : now - (now % 86_400_000);
 
   const [rev, agents, actions, memories, claims, stats] = await Promise.all([
     env.DB.prepare(`SELECT v FROM meta WHERE k = 'rev'`).first<number>('v'),
-    agentsWithSeen(env),
-    env.DB.prepare(`SELECT ${ACTION_COLUMNS} FROM actions ORDER BY id DESC LIMIT 250`).all<ActionRow>(),
+    agentsWithSeen(ctx),
+    env.DB.prepare(`SELECT ${actionColumns(ctx)} FROM actions a WHERE 1 ${andSeen(1)} ORDER BY id DESC LIMIT 250`).bind(...me).all<ActionRow>(),
     env.DB.prepare(
-      `SELECT id, fact, topic, kind, source_agent, source_key, created_at, replaces_id, replaced_by, active, forgotten_at, forgotten_by
-         FROM memories ORDER BY created_at DESC LIMIT 600`,
-    ).all<MemoryRow>(),
-    openClaims(env.DB, now),
+      `SELECT ${memoryColumns(ctx)} FROM memories m WHERE 1 ${andVisible(ctx, 1)} ORDER BY created_at DESC LIMIT 600`,
+    ).bind(...me).all<MemoryRow>(),
+    openClaims(ctx),
     env.DB.prepare(
-      `SELECT (SELECT COUNT(*) FROM memories WHERE active = 1) AS memories,
-              (SELECT COUNT(*) FROM actions WHERE created_at >= ?1) AS actions_today,
-              (SELECT COUNT(*) FROM actions WHERE ${DUPLICATE}) AS duplicates_blocked,
-              (SELECT COUNT(*) FROM actions WHERE ${DUPLICATE} AND created_at >= ?1) AS duplicates_blocked_today`,
+      `SELECT (SELECT COUNT(*) FROM memories m WHERE active = 1 ${andVisible(ctx, 2)}) AS memories,
+              (SELECT COUNT(*) FROM actions a WHERE created_at >= ?1 ${andSeen(2)}) AS actions_today,
+              (SELECT COUNT(*) FROM actions a WHERE ${DUPLICATE} ${andSeen(2)}) AS duplicates_blocked,
+              (SELECT COUNT(*) FROM actions a WHERE ${DUPLICATE} AND created_at >= ?1 ${andSeen(2)}) AS duplicates_blocked_today`,
     )
-      .bind(dayStart)
+      .bind(dayStart, ...me)
       .first<Record<string, number>>(),
   ]);
 
@@ -86,11 +103,11 @@ admin.get('/snapshot', async (c) => {
     now: iso(now),
     agents,
     stats: { ...stats, open_claims: claims.length },
-    actions: actions.results.map((a) => ({ ...toActionView(a), source_key: a.source_key })),
-    memories: memories.results.map((m) => ({ ...toView(m), source_key: m.source_key, forgotten_by: m.forgotten_by })),
+    actions: actions.results.map((a) => ({ ...toActionView(ctx, a), source_key: a.source_key })),
+    memories: memories.results.map((m) => ({ ...toView(ctx, m), source_key: m.source_key, forgotten_by: m.forgotten_by })),
     claims: claims.map((cl) => ({
       target: cl.target,
-      agent: cl.holder_agent,
+      agent: agentName(ctx, cl.holder_agent),
       state: cl.state,
       ...(cl.step ? { step: cl.step } : {}),
       topic: cl.topic,
@@ -104,8 +121,8 @@ admin.get('/snapshot', async (c) => {
 admin.get('/target/:target', async (c) => {
   const target = assertTarget(decodeURIComponent(c.req.param('target')));
   const ctx = c.get('ctx');
-  const [state, history] = await Promise.all([check(ctx, target), targetHistory(c.env.DB, target, 200)]);
-  return c.json({ ok: true, ...state, history: history.map((a) => ({ ...toActionView(a), source_key: a.source_key })) });
+  const [state, history] = await Promise.all([check(ctx, target), targetHistory(ctx, target, 200)]);
+  return c.json({ ok: true, ...state, history: history.map((a) => ({ ...toActionView(ctx, a), source_key: a.source_key })) });
 });
 
 admin.post('/target/:target/release', async (c) => {
@@ -120,7 +137,7 @@ admin.post('/target/:target/reopen', async (c) => {
   return c.json({ ok: true, event });
 });
 
-admin.delete('/action/:id', async (c) => {
+admin.delete('/action/:id', requireOwner, async (c) => {
   const id = Number(c.req.param('id'));
   if (!Number.isInteger(id) || id <= 0) throw new HubError('validation_error', 'Action id must be a positive integer.', { field: 'id' });
   await deleteAction(c.get('ctx'), id);
@@ -128,7 +145,7 @@ admin.delete('/action/:id', async (c) => {
 });
 
 admin.get('/memory/:id', async (c) => {
-  const chain = await memoryChain(c.env.DB, c.req.param('id'));
+  const chain = await memoryChain(c.get('ctx'), c.req.param('id'));
   return c.json({ ok: true, id: c.req.param('id'), chain });
 });
 
@@ -140,11 +157,11 @@ admin.post('/memory/:id/forget', async (c) => {
 admin.get('/search', async (c) => {
   const q = (c.req.query('q') ?? '').trim();
   if (q.length < 3) return c.json({ ok: true, hits: [], mode: 'keyword' });
-  const outcome = await new HybridSearch(c.env).search({ q: q.slice(0, 200), limit: 30, includeInactive: false });
+  const outcome = await new HybridSearch(c.env).search({ q: q.slice(0, 200), limit: 30, includeInactive: false, viewer: meParam(c.get('ctx'))[0] });
   return c.json({ ok: true, mode: outcome.mode, hits: outcome.hits.map((h) => ({ id: h.id, match: h.match })) });
 });
 
-admin.post('/reindex', async (c) => c.json({ ok: true, ...(await reindexAll(c.get('ctx'))) }));
+admin.post('/reindex', requireOwner, async (c) => c.json({ ok: true, ...(await reindexAll(c.get('ctx'))) }));
 
 // ── entity aliases ──────────────────────────────────────────────────────────
 
@@ -156,7 +173,7 @@ admin.get('/aliases', async (c) => c.json({ ok: true, aliases: await listAliases
  * Add or change an alias for an organization, person, product or place:
  * { alias: "coke-canada", canonical: "coca-cola", kind: "organization" }. Existing targets are not rewritten.
  */
-admin.put('/aliases', async (c) => {
+admin.put('/aliases', requireOwner, async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { alias?: string; canonical?: string; kind?: string };
   const alias = body.alias?.trim().toLowerCase() ?? '';
   const canonical = body.canonical?.trim().toLowerCase() ?? '';
@@ -174,7 +191,7 @@ admin.put('/aliases', async (c) => {
   return c.json({ ok: true, alias, canonical, kind });
 });
 
-admin.delete('/aliases/:alias', async (c) => {
+admin.delete('/aliases/:alias', requireOwner, async (c) => {
   const res = await c.env.DB.prepare(`DELETE FROM entity_aliases WHERE alias = ?1`).bind(c.req.param('alias')).run();
   if (res.meta.changes === 0) throw new HubError('not_found', `No alias ${c.req.param('alias')}.`);
   return c.json({ ok: true });
@@ -186,9 +203,9 @@ admin.delete('/aliases/:alias', async (c) => {
  * Hard-delete every item under one entity slug and/or every memory in one topic,
  * e.g. { entity: "verify-abc123", topic: "verify-abc123" }. Scoped on purpose: no
  * wildcard, no "delete all". Returns the memory ids removed so callers can
- * clean the vector index.
+ * clean the vector index. Only the owner's own data: teammates' rows stay.
  */
-admin.post('/purge', async (c) => {
+admin.post('/purge', requireOwner, async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { entity?: string; org?: string; topic?: string };
   const org = (body.entity ?? body.org)?.trim().toLowerCase();
   const topic = body.topic?.trim().toLowerCase();
@@ -197,13 +214,17 @@ admin.post('/purge', async (c) => {
   }
   const db = c.env.DB;
   const pattern = org ? `%:${org}:%` : null;
-  const ids = topic ? (await db.prepare(`SELECT id FROM memories WHERE topic = ?1`).bind(topic).all<{ id: string }>()).results.map((r) => r.id) : [];
+  const { team } = c.get('ctx');
+  const mine = team ? `AND user_id = 'owner'` : '';
+  const held = (table: string) => (team ? `AND ${personOf(table)} = 'owner'` : '');
+  const ids = topic ? (await db.prepare(`SELECT id FROM memories WHERE topic = ?1 ${mine}`).bind(topic).all<{ id: string }>()).results.map((r) => r.id) : [];
   const results = await db.batch([
-    db.prepare(`DELETE FROM actions WHERE ?1 IS NOT NULL AND target LIKE ?1`).bind(pattern),
-    db.prepare(`DELETE FROM claims WHERE ?1 IS NOT NULL AND target LIKE ?1`).bind(pattern),
-    db.prepare(`UPDATE memories SET replaces_id = NULL, replaced_by = NULL WHERE ?1 IS NOT NULL AND topic = ?1`).bind(topic ?? null),
-    db.prepare(`DELETE FROM memories WHERE ?1 IS NOT NULL AND topic = ?1`).bind(topic ?? null),
-    db.prepare(`DELETE FROM ledger WHERE ?1 IS NOT NULL AND target LIKE ?1`).bind(pattern),
+    db.prepare(`DELETE FROM actions WHERE ?1 IS NOT NULL AND target LIKE ?1 ${mine}`).bind(pattern),
+    db.prepare(`DELETE FROM claims WHERE ?1 IS NOT NULL AND target LIKE ?1 ${held('claims')}`).bind(pattern),
+    db.prepare(`UPDATE memories SET replaces_id = NULL, replaced_by = NULL WHERE ?1 IS NOT NULL AND topic = ?1 ${mine}`).bind(topic ?? null),
+    db.prepare(`DELETE FROM memories WHERE ?1 IS NOT NULL AND topic = ?1 ${mine}`).bind(topic ?? null),
+    db.prepare(`DELETE FROM ledger WHERE ?1 IS NOT NULL AND target LIKE ?1 ${held('ledger')}`).bind(pattern),
+    ...(team ? [db.prepare(`DELETE FROM person_items WHERE ?1 IS NOT NULL AND target LIKE ?1 ${mine}`).bind(pattern)] : []),
     bumpRev(db),
   ]);
   if (ids.length && c.env.VECTORS) c.executionCtx.waitUntil(c.env.VECTORS.deleteByIds(ids).catch(() => undefined));

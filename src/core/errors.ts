@@ -18,6 +18,7 @@ export type ErrorCode =
   | 'payload_too_large'
   | 'not_configured'
   | 'upstream_error'
+  | 'invalid_invite'
   | 'internal';
 
 const STATUS: Record<ErrorCode, number> = {
@@ -36,6 +37,7 @@ const STATUS: Record<ErrorCode, number> = {
   payload_too_large: 413,
   not_configured: 412,
   upstream_error: 502,
+  invalid_invite: 410,
   internal: 500,
 };
 

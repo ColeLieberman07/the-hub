@@ -1,8 +1,11 @@
 import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { admin } from './admin/routes';
-import { DASHBOARD_CALLER, isDashboardKey, resolveAgentKey } from './auth/keys';
+import { resolveAgentKey } from './auth/keys';
+import { acceptInvite, readInvite, resolveLogin } from './auth/login';
 import { HubError, toHubError } from './core/errors';
+import { hasTeamSchema } from './core/team';
+import { iso } from './core/util';
 import type { Caller, Env, HubContext } from './env';
 import { handleMcp, SERVER_VERSION } from './transport/mcp';
 import { openApiDocument } from './transport/openapi';
@@ -17,10 +20,11 @@ const app = new Hono<AppEnv>();
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
-function makeCtx(c: Context<AppEnv>, caller: Caller): HubContext {
+function makeCtx(c: Context<AppEnv>, { caller, team }: { caller: Caller; team: boolean }): HubContext {
   return {
     env: c.env,
     caller,
+    team,
     now: Date.now(),
     waitUntil: (p) => c.executionCtx.waitUntil(p.catch((e) => console.error(JSON.stringify({ level: 'error', msg: 'background task failed', error: String(e) })))),
   };
@@ -41,15 +45,15 @@ function presentedKey(c: Context<AppEnv>): string | null {
 }
 
 async function requireAgent(c: Context<AppEnv>, key: string | null): Promise<HubContext> {
-  const caller = await resolveAgentKey(c.env, key);
-  if (!caller) {
+  const who = await resolveAgentKey(c.env, key);
+  if (!who) {
     throw new HubError('unauthorized', key ? 'That hub key is not valid.' : 'Missing hub key.', {
       hint: 'Send your platform key in the x-hub-key header (or Authorization: Bearer), or connect MCP clients to /mcp/<key>.',
     });
   }
-  const ctx = makeCtx(c, caller);
+  const ctx = makeCtx(c, who);
   if (c.env.RL_ALL) {
-    const { success } = await c.env.RL_ALL.limit({ key: caller.keyId });
+    const { success } = await c.env.RL_ALL.limit({ key: who.caller.keyId });
     if (!success) {
       throw new HubError('rate_limited', 'Too many requests from this key (limit: 120 per minute).', { hint: 'Wait a minute and retry. Use briefing instead of many small reads.' });
     }
@@ -133,12 +137,36 @@ app.use('/api/admin/*', async (c, next) => {
   const auth = c.req.header('authorization');
   const key = auth?.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : null;
   if (!c.env.DASHBOARD_KEY) throw new HubError('forbidden', 'The dashboard is disabled: DASHBOARD_KEY is not set.', { hint: 'Run: wrangler secret put DASHBOARD_KEY' });
-  if (!(await isDashboardKey(c.env, key))) throw new HubError('unauthorized', 'Invalid dashboard key.', { hint: 'Sign in again with the dashboard key.' });
-  c.set('ctx', makeCtx(c, DASHBOARD_CALLER));
+  const who = await resolveLogin(c.env, key);
+  if (!who) throw new HubError('unauthorized', 'Invalid dashboard key.', { hint: 'Sign in again with the dashboard key.' });
+  c.set('ctx', makeCtx(c, who));
   await next();
   c.header('cache-control', 'no-store');
 });
 app.route('/api/admin', admin);
+
+// ── Accepting an invite (public: the one-time token is the credential) ──────
+
+async function inviteRequest(c: Context<AppEnv>): Promise<{ token: string; handle?: string; name?: string }> {
+  const ip = c.req.header('cf-connecting-ip') ?? 'local';
+  if (c.env.RL_WRITE && !(await c.env.RL_WRITE.limit({ key: `join:${ip}` })).success) throw new HubError('rate_limited', 'Too many attempts.', { hint: 'Wait a minute and try again.' });
+  if (!(await hasTeamSchema(c.env.DB))) throw new HubError('not_configured', 'Team mode is not set up on this hub.');
+  const b = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+  const text = (v: unknown) => (typeof v === 'string' ? v.slice(0, 200) : undefined);
+  c.header('cache-control', 'no-store');
+  return { token: text(b?.token) ?? '', handle: text(b?.handle), name: text(b?.name) };
+}
+
+app.post('/api/join/check', async (c) => {
+  const invite = await readInvite(c.env, (await inviteRequest(c)).token, Date.now());
+  return c.json({ ok: true, for_user: invite.for_user, expires_at: iso(invite.expires_at) });
+});
+
+/** { token, handle, name? } → the personal dashboard key, shown once. */
+app.post('/api/join', async (c) => {
+  const { token, ...input } = await inviteRequest(c);
+  return c.json({ ok: true, ...(await acceptInvite(c.env, token, Date.now(), input)) });
+});
 
 // ── OAuth callbacks (email capture) ─────────────────────────────────────────
 

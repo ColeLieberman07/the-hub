@@ -1,3 +1,4 @@
+import { seenByTopic } from '../core/team';
 import type { SearchHit, SearchIndex, SearchQuery } from './types';
 
 const STOPWORDS = new Set(
@@ -21,7 +22,7 @@ export class KeywordIndex implements SearchIndex {
   readonly name = 'keyword';
   constructor(private readonly db: D1Database) {}
 
-  async search({ q, topic, limit, includeInactive }: SearchQuery): Promise<SearchHit[]> {
+  async search({ q, topic, limit, includeInactive, viewer }: SearchQuery): Promise<SearchHit[]> {
     const match = ftsQuery(q);
     if (!match) return [];
     const where = ['memories_fts MATCH ?1'];
@@ -30,6 +31,10 @@ export class KeywordIndex implements SearchIndex {
     if (topic) {
       params.push(topic);
       where.push(`m.topic = ?${params.length}`);
+    }
+    if (viewer) {
+      params.push(viewer);
+      where.push(seenByTopic('m', `?${params.length}`));
     }
     params.push(limit);
     const { results } = await this.db

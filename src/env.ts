@@ -19,8 +19,11 @@ export interface Env {
 
 /** Who is calling. Always derived from the key, never from anything the caller says. */
 export interface Caller {
-  agent: string; // 'claude', 'chatgpt', 'n8n', ... or 'dashboard'
+  agent: string; // 'claude', 'chatgpt', 'n8n', ... or 'dashboard'; a teammate's is '<person>/<agent>'
   keyId: string; // '<agent>:<first 8 hex of sha256(key)>', safe to store and display
+  /** The person this agent or login belongs to: 'owner' or a teammate's handle. */
+  user: string;
+  owner: boolean;
 }
 
 /** Everything a tool implementation needs. Transports build one per request. */
@@ -28,6 +31,8 @@ export interface HubContext {
   env: Env;
   caller: Caller;
   now: number;
+  /** Migration 0009 is in place. Read with every request, so the Worker runs before and after it. */
+  team: boolean;
   /** For fire-and-forget work (vector upserts) that shouldn't delay the response. */
   waitUntil: (p: Promise<unknown>) => void;
   /** Per-call timings, filled by executeTool and reported once per request (log line + Server-Timing header). */
