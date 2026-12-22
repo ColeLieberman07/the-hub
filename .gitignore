@@ -8,6 +8,9 @@ claude-url.txt
 chatgpt-url.txt
 .env
 .env.*
+*API KEYS*
+*api keys*
+backups/
 *.local.json
 extension-key.txt
 muse-url.txt
