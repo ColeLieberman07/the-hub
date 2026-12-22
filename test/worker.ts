@@ -1,19 +1,23 @@
-// The real Worker plus a starting gate for race tests. A request with an
-// x-test-gate: <id>/<n> header does its lookups as usual, then waits before its
-// write until n requests with the same id got that far. So all n have seen "free"
-// and only the database transaction can pick the winner. Never deployed.
+// The real Worker plus three things for tests. Never deployed.
+//
+// 1. A starting gate for race tests. A request with an x-test-gate: <id>/<n>[/<batch>]
+//    header does its lookups as usual, then waits before its write (its 2nd database batch
+//    unless <batch> says otherwise) until n requests with the same id got that far. So all n
+//    have seen "free" and only the database transaction can pick the winner.
+// 2. POST /test/sql: a list of [sql, ...params] as one real D1 batch.
+// 3. With FAKE_VECTORS set, a stand-in for Workers AI and Vectorize that knows nothing about
+//    people or privacy, like the real ones.
 import hub from '../src/index';
 import type { Env } from '../src/env';
 
 const arrived = new Map<string, number>();
 
-function gated(db: D1Database, id: string, n: number): D1Database {
+function gated(db: D1Database, id: string, n: number, at: number): D1Database {
   let batches = 0;
   return {
     prepare: (sql: string) => db.prepare(sql),
     async batch(stmts: D1PreparedStatement[]) {
-      // Batch 1 resolves names (aliases, links, contacts); batch 2 is the claim or log.
-      if (++batches === 2) {
+      if (++batches === at) {
         arrived.set(id, (arrived.get(id) ?? 0) + 1);
         for (let i = 0; arrived.get(id)! < n; i++) {
           if (i > 2000) throw new Error(`gate ${id}: only ${arrived.get(id)}/${n} requests arrived`);
@@ -25,10 +29,43 @@ function gated(db: D1Database, id: string, n: number): D1Database {
   } as unknown as D1Database;
 }
 
+/** Bag-of-words embedding: texts that share words are close. */
+function embed(text: string): number[] {
+  const v = new Array<number>(384).fill(0);
+  for (const w of text.toLowerCase().match(/[a-z0-9]+/g) ?? []) {
+    let h = 7;
+    for (const c of w) h = (h * 31 + c.charCodeAt(0)) % 384;
+    v[h]! += 1;
+  }
+  const len = Math.hypot(...v) || 1;
+  return v.map((x) => x / len);
+}
+const stored = new Map<string, number[]>();
+const fakes = {
+  AI: { run: async (_model: string, { text }: { text: string[] }) => ({ data: text.map(embed) }) },
+  VECTORS: {
+    upsert: async (vs: Array<{ id: string; values: number[] }>) => vs.forEach((v) => stored.set(v.id, v.values)),
+    deleteByIds: async (ids: string[]) => ids.forEach((id) => stored.delete(id)),
+    query: async (q: number[], { topK }: { topK: number }) => ({
+      matches: [...stored].map(([id, v]) => ({ id, score: v.reduce((sum, x, i) => sum + x * q[i]!, 0) })).sort((a, b) => b.score - a.score).slice(0, topK),
+    }),
+  },
+};
+
 export default {
   ...hub,
-  fetch(req: Request, env: Env, ctx: ExecutionContext) {
+  async fetch(req: Request, env: Env & { FAKE_VECTORS?: string }, ctx: ExecutionContext) {
+    if (new URL(req.url).pathname === '/api/test/sql') {
+      const list = (await req.json()) as Array<[string, ...unknown[]]>;
+      try {
+        const out = await env.DB.batch(list.map(([sql, ...params]) => env.DB.prepare(sql).bind(...params)));
+        return Response.json({ ok: true, results: out.map((r) => r.results) });
+      } catch (e) {
+        return Response.json({ ok: false, error: String(e) }, { status: 500 });
+      }
+    }
+    if (env.FAKE_VECTORS) env = { ...env, ...fakes } as unknown as Env;
     const gate = req.headers.get('x-test-gate')?.split('/');
-    return hub.fetch(req, gate ? { ...env, DB: gated(env.DB, gate[0]!, Number(gate[1])) } : env, ctx);
+    return hub.fetch(req, gate ? { ...env, DB: gated(env.DB, gate[0]!, Number(gate[1]), Number(gate[2] ?? 2)) } : env, ctx);
   },
 };

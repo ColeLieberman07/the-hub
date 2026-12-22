@@ -1,29 +1,58 @@
-// npm test [-- --ai] [suite ...]: every suite runs at the same time, each against its own
+// npm test [-- --ai] [suite ...]: suites run side by side (at most MAX_SERVERS hubs at once), each against its own
 // `wrangler dev` with its own empty database and freshly generated keys.
 // Never touches the live hub, .dev.vars or .wrangler/state. --ai uses the real
 // wrangler.jsonc, so Workers AI answers and the production rate limits apply.
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { openDb } from './db.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const WRANGLER = join(ROOT, 'node_modules/wrangler/bin/wrangler.js');
 const AI = process.argv.includes('--ai');
 const CONFIG = join(ROOT, AI ? 'wrangler.jsonc' : 'test/wrangler.jsonc');
-/** name → [script, needs a server] */
-const SUITES: Record<string, [string, boolean]> = {
-  verify: ['scripts/verify.ts', true],
-  race: ['scripts/race.ts', true],
-  parallel: ['test/parallel.ts', true],
-  ledger: ['test/ledger.ts', true],
-  migrations: ['test/migrations.ts', false],
+/** Each hub is a wrangler + workerd pair of a few hundred MB. */
+const MAX_SERVERS = 6;
+/** The last commit before migration 0009: what is live until the new version is deployed. */
+const PREVIOUS = 'a079a6f';
+
+interface Suite {
+  script: string;
+  server?: false;
+  /** '0008' = this Worker on a database without migration 0009 (undone with its rollback). */
+  schema?: '0008';
+  /** The previous Worker version, with its own copy of the script, on the new schema. */
+  worker?: 'previous';
+  /** Stand-in for Workers AI and Vectorize (see worker.ts). */
+  vectors?: true;
+}
+const SUITES: Record<string, Suite> = {
+  verify: { script: 'scripts/verify.ts' },
+  ledger: { script: 'test/ledger.ts' },
+  parallel: { script: 'test/parallel.ts' },
+  race: { script: 'scripts/race.ts' },
+  team: { script: 'test/team.ts', vectors: true },
+  'team-race': { script: 'test/team-race.ts' },
+  invites: { script: 'test/invites.ts' },
+  trigger: { script: 'test/trigger.ts' },
+  compat: { script: 'test/compat.ts' },
+  'verify-0008': { script: 'scripts/verify.ts', schema: '0008' },
+  'ledger-0008': { script: 'test/ledger.ts', schema: '0008' },
+  'parallel-0008': { script: 'test/parallel.ts', schema: '0008' },
+  'race-0008': { script: 'scripts/race.ts', schema: '0008' },
+  'verify-previous': { script: 'scripts/verify.ts', worker: 'previous' },
+  'ledger-previous': { script: 'test/ledger.ts', worker: 'previous' },
+  'parallel-previous': { script: 'test/parallel.ts', worker: 'previous' },
+  migrations: { script: 'test/migrations.ts', server: false },
+  backup: { script: 'test/backup.ts', server: false },
 };
 const named = process.argv.slice(2).filter((a) => a !== '--ai');
-const picked = named.length ? named : Object.keys(SUITES);
+// --ai uses real, rate-limited services: only the suite written for it, unless named.
+const picked = named.length ? named : AI ? ['verify'] : Object.keys(SUITES);
 for (const s of picked) if (!SUITES[s]) throw new Error(`No suite "${s}". Suites: ${Object.keys(SUITES).join(', ')}`);
 
 const work = mkdtempSync(join(tmpdir(), 'hub-test-'));
@@ -54,9 +83,29 @@ const freePort = () =>
     });
   });
 
-async function startServer(state: string): Promise<string> {
+/** The previous version's files, sharing this checkout's node_modules and built dashboard. */
+const oldRoot = join(work, 'previous');
+function checkoutPrevious(): void {
+  mkdirSync(oldRoot);
+  const tar = join(work, 'previous.tar');
+  execFileSync('git', ['archive', '-o', tar, PREVIOUS, 'src', 'test', 'scripts', 'package.json', 'tsconfig.json'], { cwd: ROOT });
+  execFileSync('tar', ['-xf', 'previous.tar', '-C', 'previous'], { cwd: work });
+  symlinkSync(join(ROOT, 'node_modules'), join(oldRoot, 'node_modules'), 'junction');
+  cpSync(join(ROOT, 'dist/web'), join(oldRoot, 'dist/web'), { recursive: true });
+}
+
+/** Undo 0009 in a copied database, with the real rollback file. */
+function undo0009(state: string): void {
+  const db = openDb(state);
+  db.exec(readFileSync(join(ROOT, 'rollback/0009_team.sql'), 'utf8'));
+  db.close();
+}
+
+async function startServer(state: string, suite: Suite): Promise<{ url: string; p: ChildProcess }> {
+  const root = suite.worker === 'previous' ? oldRoot : ROOT;
+  const config = suite.worker === 'previous' ? join(oldRoot, 'test/wrangler.jsonc') : CONFIG;
   const [port, inspector] = [await freePort(), await freePort()];
-  const p = spawn(process.execPath, [WRANGLER, 'dev', '-c', CONFIG, ...(AI ? [] : ['--local']), '--ip', '127.0.0.1', '--port', String(port), '--inspector-port', String(inspector), '--persist-to', state, '--env-file', envFile, '--show-interactive-dev-session=false'], { cwd: ROOT });
+  const p = spawn(process.execPath, [WRANGLER, 'dev', '-c', config, ...(AI ? [] : ['--local']), ...(suite.vectors && !AI ? ['--var', 'FAKE_VECTORS:1'] : []), '--ip', '127.0.0.1', '--port', String(port), '--inspector-port', String(inspector), '--persist-to', state, '--env-file', envFile, '--show-interactive-dev-session=false'], { cwd: root });
   servers.push(p);
   let log = '';
   p.stdout!.on('data', (d) => (log += d));
@@ -64,17 +113,17 @@ async function startServer(state: string): Promise<string> {
   const url = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 240; i++) {
     if (p.exitCode !== null) break;
-    if (await fetch(`${url}/health`).then((r) => r.ok, () => false)) return url;
+    if (await fetch(`${url}/health`).then((r) => r.ok, () => false)) return { url, p };
     await new Promise((r) => setTimeout(r, 250));
   }
   throw new Error(`wrangler dev did not start:\n${log.slice(-3000)}`);
 }
 
-function runSuite(name: string, url: string | null, state: string): Promise<{ name: string; code: number; out: string; ms: number }> {
+function runScript(name: string, url: string | null, state: string): Promise<{ name: string; code: number; out: string; ms: number }> {
   const t0 = Date.now();
   return new Promise((resolve) => {
     const env = { ...process.env, HUB_KEYS_FILE: keysFile, HUB_STATE: state, ...(AI ? {} : { HUB_NO_AI: '1' }), ...(url ? { HUB_URL: url } : {}) };
-    const p = spawn(process.execPath, [SUITES[name]![0]], { cwd: ROOT, env });
+    const p = spawn(process.execPath, [SUITES[name]!.script], { cwd: SUITES[name]!.worker === 'previous' ? oldRoot : ROOT, env });
     let out = '';
     p.stdout.on('data', (d) => (out += d));
     p.stderr.on('data', (d) => (out += d));
@@ -88,16 +137,26 @@ try {
   if (!existsSync(join(ROOT, 'dist/web/index.html'))) throw new Error('Run npm run build:web first.');
   const template = join(work, 'template');
   execFileSync(process.execPath, [WRANGLER, 'd1', 'migrations', 'apply', AI ? 'the-hub' : 'the-hub-test', '--local', '-c', CONFIG, '--persist-to', template], { cwd: ROOT, stdio: 'pipe', env: { ...process.env, CI: '1' } });
-  const results = await Promise.all(
-    picked.map(async (name) => {
-      const state = join(work, name);
-      cpSync(template, state, { recursive: true });
-      return runSuite(name, SUITES[name]![1] ? await startServer(state) : null, state);
+  if (picked.some((n) => SUITES[n]!.worker === 'previous')) checkoutPrevious();
+  const results: Awaited<ReturnType<typeof runScript>>[] = [];
+  const queue = [...picked];
+  await Promise.all(
+    Array.from({ length: MAX_SERVERS }, async () => {
+      for (let name = queue.shift(); name; name = queue.shift()) {
+        const suite = SUITES[name]!;
+        const state = join(work, name);
+        cpSync(template, state, { recursive: true });
+        if (suite.schema === '0008') undo0009(state);
+        const server = suite.server === false ? null : await startServer(state, suite);
+        results.push(await runScript(name, server?.url ?? null, state));
+        if (server) stop(server.p);
+      }
     }),
   );
+  results.sort((a, b) => picked.indexOf(a.name) - picked.indexOf(b.name));
   for (const r of results) console.log(`\n════ ${r.name} (${(r.ms / 1000).toFixed(1)} s) ════\n${r.out.trimEnd()}`);
   console.log('\n════ summary ════');
-  for (const r of results) console.log(`${r.code === 0 ? 'PASS' : 'FAIL'}  ${r.name.padEnd(11)} ${r.out.match(/\d+ passed, \d+ failed/)?.[0] ?? 'crashed'}`);
+  for (const r of results) console.log(`${r.code === 0 ? 'PASS' : 'FAIL'}  ${r.name.padEnd(18)} ${r.out.match(/\d+ passed, \d+ failed/)?.[0] ?? 'crashed'}`);
   code = results.some((r) => r.code !== 0) ? 1 : 0;
 } catch (e) {
   console.error(e);
@@ -106,6 +165,8 @@ try {
   servers.forEach(stop);
   await new Promise((r) => setTimeout(r, 500));
   try {
+    // Unlink first: removing the folder must never reach into the real node_modules.
+    if (existsSync(join(oldRoot, 'node_modules'))) unlinkSync(join(oldRoot, 'node_modules'));
     rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   } catch {
     console.warn(`Could not remove ${work}`);
