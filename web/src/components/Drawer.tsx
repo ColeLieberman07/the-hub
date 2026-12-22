@@ -23,6 +23,17 @@ function SectionTitle({ children }: { children: ComponentChildren }) {
   return <h3 class="mb-3 text-[11.5px] font-semibold uppercase tracking-[0.06em] text-subtle">{children}</h3>;
 }
 
+/** What an agent logged as proof; only http(s) values become links. */
+function Receipt({ value }: { value: string }) {
+  return /^https?:\/\//.test(value) ? (
+    <a href={value} target="_blank" rel="noopener noreferrer" class="break-all text-accent hover:underline">
+      {value}
+    </a>
+  ) : (
+    <Mono class="break-all">{value}</Mono>
+  );
+}
+
 // ── target ──────────────────────────────────────────────────────────────────
 
 function TargetView({ detail, actionId, api, notify, reload, onChanged }: { detail: TargetDetail; actionId?: number; api: Api; notify: Notify; reload: () => void; onChanged: () => void }) {
@@ -57,7 +68,33 @@ function TargetView({ detail, actionId, api, notify, reload, onChanged }: { deta
           <Field label="Topic">{detail.topic ?? '-'}</Field>
           <Field label="Expires">{detail.expires_at ? <span class="tabular font-mono">{countdown(detail.expires_at, now).label}</span> : '-'}</Field>
           <Field label="Last change">{detail.updated_at ? timeAgo(detail.updated_at, now) : '-'}</Field>
+          {detail.receipt && (
+            <Field label="Receipt">
+              <Receipt value={detail.receipt} />
+            </Field>
+          )}
         </dl>
+
+        {detail.steps && (
+          <ul class="divide-y divide-line rounded-lg border border-line">
+            {detail.steps.map((s) => (
+              <li key={s.step} class="flex flex-wrap items-center gap-2 px-3 py-2 text-[12.5px]">
+                <Mono>{s.step}</Mono>
+                <StatusBadge status={s.state} />
+                {s.holder && <span class="text-muted">{agentLabel(s.holder)}</span>}
+                {s.receipt && <Receipt value={s.receipt} />}
+                <span class="ml-auto">
+                  {s.state === 'in_progress' && (
+                    <ConfirmButton label="Release" icon={<Icon.Unlock size={14} />} danger={false} confirmText={`Release step ${s.step}?`} onConfirm={() => run(() => api.release(detail.target, s.step), 'Step released')} />
+                  )}
+                  {s.state === 'done' && (
+                    <ConfirmButton label="Reopen" icon={<Icon.Reopen size={14} />} danger={false} confirmText={`Reopen step ${s.step}? Agents will be able to do it again.`} onConfirm={() => run(() => api.reopen(detail.target, s.step), 'Step reopened')} />
+                  )}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
 
         {(detail.state === 'claimed' || detail.state === 'in_progress' || detail.state === 'done' || detail.state === 'dismissed') && (
           <div class="flex flex-wrap gap-2">
@@ -95,12 +132,18 @@ function TargetView({ detail, actionId, api, notify, reload, onChanged }: { deta
               <div class={cx('-mx-2 -my-1 rounded-lg px-2 py-1', a.id === actionId && 'bg-accent-soft')}>
                 <div class="flex flex-wrap items-center gap-2">
                   <StatusBadge status={a.status} />
+                  {a.step && <Mono class="text-[11px] text-subtle">#{a.step}</Mono>}
                   <span class="text-[12.5px] text-fg">{agentLabel(a.agent)}</span>
                   <time class="tabular ml-auto text-[11.5px] text-subtle" title={fullDate(a.created_at)}>
                     {timeAgo(a.created_at, now)}
                   </time>
                 </div>
                 {a.note && <p class="mt-1.5 text-[12.5px] leading-relaxed text-muted">{a.note}</p>}
+                {a.receipt && (
+                  <p class="mt-1 text-[12px] text-muted">
+                    Receipt: <Receipt value={a.receipt} />
+                  </p>
+                )}
                 {a.url && (
                   <a href={a.url} target="_blank" rel="noopener noreferrer" class="mt-1 inline-flex max-w-full items-center gap-1 truncate text-[12px] text-accent hover:underline">
                     <Icon.ArrowRight size={11} />

@@ -15,7 +15,7 @@ function dayLabel(iso: string): string {
 
 /** "blocked: already done by claude" → readable sentence with the agent's proper name. */
 function refusedText(a: Action): string {
-  const m = a.note?.match(/^blocked: (already done|claimed) by (\S+)/);
+  const m = a.note?.match(/^blocked: (already done|held) by (\S+)/);
   if (!m) return a.note ?? 'Duplicate blocked';
   return m[1] === 'already done' ? `Already done by ${agentLabel(m[2])}` : `${agentLabel(m[2])} is already working on it`;
 }
@@ -46,7 +46,7 @@ function Row({ a, now, fresh, selected, onSelect }: { a: Action; now: number; fr
           <div class="mt-1 flex min-w-0 items-center gap-1.5 text-[12.5px] leading-snug">
             {refused ? (
               <span class="truncate font-medium text-refused">
-                Duplicate blocked: {agentLabel(a.agent)} tried to claim it. {refusedText(a)}.
+                {a.block_reason === 'replay' ? `${agentLabel(a.agent)} logged it again` : a.block_reason === 'final' ? `${agentLabel(a.agent)} tried to undo it` : a.block_reason === 'other_contact' ? `${agentLabel(a.agent)} reused this name for someone else` : `Duplicate blocked: ${agentLabel(a.agent)} tried it too`}. {refusedText(a)}.
               </span>
             ) : (
               <>

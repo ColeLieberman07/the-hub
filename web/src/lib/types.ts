@@ -22,6 +22,10 @@ export interface Action {
   claim_expires_at: string | null;
   url?: string | null;
   topic?: string | null;
+  step?: string;
+  receipt?: string;
+  block_reason?: string;
+  blocked_by?: string;
 }
 
 export interface Memory {
@@ -43,6 +47,7 @@ export interface OpenClaim {
   target: string;
   agent: string | null;
   state?: string;
+  step?: string;
   topic?: string | null;
   source_key: string | null;
   claimed_at: string | null;
@@ -74,6 +79,9 @@ export interface TargetDetail {
   updated_at: string | null;
   advice: string;
   history: Action[];
+  receipt?: string;
+  outcome_unknown?: boolean;
+  steps?: Array<{ step: string; state: TargetState; holder: string | null; expires_at: string | null; receipt: string | null }>;
 }
 
 export interface MemoryDetail {

@@ -27,11 +27,11 @@ export function ClaimsPanel({ claims, loading, onSelect }: { claims: OpenClaim[]
             const pct = Math.max(0, Math.min(100, (ms / total) * 100));
             const warn = ms < WARN_MS;
             return (
-              <li key={c.target}>
+              <li key={`${c.target}#${c.step ?? ''}`}>
                 <button type="button" onClick={() => onSelect({ type: 'target', target: c.target })} class="w-full px-4 py-2.5 text-left transition-colors hover:bg-hover sm:px-5">
                   <div class="flex items-center gap-2.5">
                     <AgentDot agent={c.agent} />
-                    <Mono class="min-w-0 flex-1 truncate">{c.target}</Mono>
+                    <Mono class="min-w-0 flex-1 truncate">{c.target}{c.step ? ` #${c.step}` : ''}</Mono>
                     <span class={cx('tabular font-mono text-[12px]', warn ? 'text-refused' : 'text-muted')} title={`${agentLabel(c.agent)}'s ${c.state === 'in_progress' ? 'in-progress hold' : 'claim'} expires in ${label}`}>
                       {label}
                     </span>
