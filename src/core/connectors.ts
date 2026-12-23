@@ -1,4 +1,5 @@
-import type { Env, HubContext } from '../env';
+import type { Advice } from '../crm/recency';
+import type { HubContext } from '../env';
 import { recordEvent, recordEvents, type NewEvent } from './events';
 import { intentKey, normalizeContact } from './ledger';
 import { getSetting } from './settings';
@@ -27,10 +28,20 @@ export interface Connector {
   label: string;
   /** Which items concern it, e.g. target.startsWith('email:'). */
   matches(target: string): boolean;
-  /** Before a claim. Advice for the agent, or null. It never blocks the claim. */
-  lookup?(item: ConnectorItem, env: Env): Promise<string | null>;
+  /** Can it work on this database at all? Unavailable ones are not listed or called. */
+  available?(ctx: HubContext): boolean;
+  /**
+   * After a claim wins. Advice for the agent, or null. A string is shown after the
+   * label; an Advice as it is. It never changes the claim.
+   */
+  lookup?(item: ConnectorItem, ctx: HubContext): Promise<string | Advice | null>;
+  /** Shown instead of a lookup the privacy rules forbid, or one that timed out or threw. */
+  privateNote?: string;
+  failureNote?: string;
   /** After a new done. Returns the record's reference there, or null. Not retried. */
-  writeBack?(item: ConnectorItem, env: Env): Promise<string | null>;
+  writeBack?(item: ConnectorItem, ctx: HubContext): Promise<string | null>;
+  /** Instead of writeBack, for a connector with its own queue: all of a request's dones at once. */
+  queueWrites?(items: ConnectorItem[], ctx: HubContext): Promise<void>;
 }
 
 export const connectors: Connector[] = [];
@@ -52,9 +63,10 @@ export function errorCode(e: unknown): ConnectorErrorCode {
 export const connectorEnabled = async (ctx: HubContext, name: string): Promise<boolean> => (await getSetting(ctx, `connector.${name}`)) === true;
 
 /** The connectors with this hook that the owner has turned on, for any of the targets. One query. */
-async function switchedOn(ctx: HubContext, hook: 'lookup' | 'writeBack', targets: string[]): Promise<Connector[]> {
+async function switchedOn(ctx: HubContext, hook: 'lookup' | 'write', targets: string[]): Promise<Connector[]> {
   if (!ctx.events) return [];
-  const able = connectors.filter((c) => c[hook] && targets.some((t) => c.matches(t)));
+  const has = (c: Connector) => (hook === 'lookup' ? !!c.lookup : !!(c.writeBack || c.queueWrites));
+  const able = connectors.filter((c) => has(c) && (c.available?.(ctx) ?? true) && targets.some((t) => c.matches(t)));
   if (!able.length) return [];
   const { results } = await ctx.env.DB.prepare(`SELECT key FROM team_settings WHERE key IN (SELECT value FROM json_each(?1)) AND value = 'true'`)
     .bind(JSON.stringify(able.map((c) => `connector.${c.name}`)))
@@ -106,25 +118,31 @@ const failure = (c: Connector, outcome: string, target: string, topic: string | 
  * Never throws: an outside system must not stop work on the hub. Connectors belong to
  * the hub owner, so a teammate's item reaches one only if the owner may see it.
  */
-export async function lookupBeforeClaim(ctx: HubContext, input: Item): Promise<string[]> {
+export async function lookupBeforeClaim(ctx: HubContext, input: Item): Promise<Advice[]> {
   if (!connectors.length) return [];
   try {
     const wanted = (await switchedOn(ctx, 'lookup', [input.target])).filter((c) => c.matches(input.target));
     if (!wanted.length) return [];
     const view = await ownerView(ctx, ctx.caller.user, input.target, input.topic);
-    if (!view.visible) return [];
+    if (!view.visible) {
+      const silent = wanted.filter((c) => c.privateNote);
+      // Said only where the connector would have looked: it needs the contact.
+      if (!silent.length || !input.contact) return [];
+      await recordEvents(ctx, silent.map((c) => ({ kind: 'connector', outcome: 'lookup_skipped', subject: input.target, topic: view.topic, payload: { connector: c.name, code: 'private' } })));
+      return silent.map((c) => ({ note: c.privateNote! }));
+    }
     const notes = await Promise.all(
-      wanted.map(async (c) => {
+      wanted.map(async (c): Promise<Advice | null> => {
         try {
-          const note = await within(c.lookup!(itemFor(ctx, input, view.topic), ctx.env));
-          return note ? `${c.label}: ${note.slice(0, 300)}` : null;
+          const note = await within(c.lookup!(itemFor(ctx, input, view.topic), ctx));
+          return typeof note === 'string' ? { note: `${c.label}: ${note.slice(0, 300)}` } : note;
         } catch (e) {
           await recordEvent(ctx, failure(c, 'lookup_failed', input.target, view.topic, e));
-          return null;
+          return c.failureNote ? { note: c.failureNote } : null;
         }
       }),
     );
-    return notes.filter((n): n is string => n !== null);
+    return notes.filter((n): n is Advice => n !== null);
   } catch (e) {
     console.warn(JSON.stringify({ level: 'warn', msg: 'connector lookup skipped', code: errorCode(e) }));
     return [];
@@ -140,21 +158,27 @@ export function writeBackAfterDone(ctx: HubContext, inputs: Item[]): void {
   if (!connectors.length || !inputs.length) return;
   ctx.waitUntil(
     (async () => {
-      const on = await switchedOn(ctx, 'writeBack', inputs.map((i) => i.target));
+      const on = await switchedOn(ctx, 'write', inputs.map((i) => i.target));
       const handled = inputs.filter((i) => on.some((c) => c.matches(i.target)));
       if (!handled.length) return;
       const items = await withContacts(ctx, handled);
       const views = await ownerViews(ctx, items.map((i) => ({ person: ctx.caller.user, target: i.target, topic: i.topic })));
+      // Private items go no further than this.
+      const open = items.flatMap((i, n) => (views[n]!.visible ? [itemFor(ctx, i, views[n]!.topic)] : []));
       const events: NewEvent[] = [];
-      for (const [n, input] of items.entries()) {
-        const view = views[n]!;
-        if (!view.visible) continue;
-        for (const c of on.filter((x) => x.matches(input.target))) {
+      for (const c of on) {
+        const mine = open.filter((i) => c.matches(i.target));
+        if (c.queueWrites) {
+          // It keeps its own time limits and records its own events.
+          if (mine.length) await c.queueWrites(mine, ctx);
+          continue;
+        }
+        for (const item of mine) {
           try {
-            const ref = await within(c.writeBack!(itemFor(ctx, input, view.topic), ctx.env));
-            events.push({ kind: 'connector', outcome: 'written', subject: input.target, topic: view.topic, payload: { connector: c.name, ref } });
+            const ref = await within(c.writeBack!(item, ctx));
+            events.push({ kind: 'connector', outcome: 'written', subject: item.target, topic: item.topic, payload: { connector: c.name, ref } });
           } catch (e) {
-            events.push(failure(c, 'write_failed', input.target, view.topic, e));
+            events.push(failure(c, 'write_failed', item.target, item.topic, e));
           }
         }
       }

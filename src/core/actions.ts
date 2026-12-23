@@ -1,4 +1,5 @@
 import type { HubContext } from '../env';
+import type { ExternalActivity } from '../crm/recency';
 import { lookupBeforeClaim, writeBackAfterDone } from './connectors';
 import { HubError } from './errors';
 import { intent, intentKey, ledgerFor, type Intent, type IntentInput, type LedgerRow } from './ledger';
@@ -274,6 +275,8 @@ export interface ClaimInput extends IntentInput {
 export interface ClaimResult {
   /** What outside systems say about the item (see connectors.ts). Advice only. */
   connector_notes?: string[];
+  /** The same, in parts: recent activity with this person elsewhere. */
+  external_activity?: ExternalActivity[];
   claimed: boolean;
   status: 'claimed' | 'refused';
   target: string;
@@ -337,9 +340,6 @@ export async function claim(ctx: HubContext, input: ClaimInput): Promise<ClaimRe
   const expires = now + (input.ttl_minutes ?? DEFAULT_TTL_MINUTES) * 60_000;
   const it = intent(ctx, input, { state: 'in_progress', event: 'claimed', expires });
   const { q } = it;
-  const advice = await lookupBeforeClaim(ctx, input);
-  const external = advice.length ? { connector_notes: advice } : {};
-
   const results = await db.batch([
     it.sql(q.HEAL),
     // 1: matching rows before the write (reporting only)
@@ -372,6 +372,9 @@ export async function claim(ctx: HubContext, input: ClaimInput): Promise<ClaimRe
   const step = input.step ? { step: input.step } : {};
 
   if (ev.status === 'claimed') {
+    // Only after winning, so a refused claim costs the outside system nothing.
+    const advice = await lookupBeforeClaim(ctx, input);
+    const activity = advice.flatMap((a) => (a.activity ? [a.activity] : []));
     const held = results[6]!.results[0] as unknown as LedgerRow;
     const prior = matching.find((r) => r.intent_key === it.key);
     const result: ClaimResult = {
@@ -383,7 +386,8 @@ export async function claim(ctx: HubContext, input: ClaimInput): Promise<ClaimRe
       event_id: ev.id,
       advice: `You hold ${it.key} until ${iso(expires)}. Do the work, then call log with done or failed (or released if you stop).`,
       ...step,
-      ...external,
+      ...(advice.length ? { connector_notes: advice.map((a) => a.note) } : {}),
+      ...(activity.length ? { external_activity: activity } : {}),
     };
     const lapsed = matching.find((r) => r.state === 'expired' || (r.state === 'in_progress' && !isLiveRow(r, now)));
     if (lapsed?.holder_agent && lapsed.holder_agent !== caller.agent) result.took_over_from = agentName(ctx, lapsed.holder_agent);
@@ -419,7 +423,6 @@ export async function claim(ctx: HubContext, input: ClaimInput): Promise<ClaimRe
       ? `STOP: ${who} already completed ${it.key}${as}. Do not do it again. Only if the user wants a deliberate follow-up, claim it with a step, e.g. step "follow-up-1".`
       : `STOP: ${who} is working on ${it.key}${as} until ${iso(by.expires_at)}. Do not act on it.`,
     ...step,
-    ...external,
   };
   if (otherContact(it, by)) result.advice = `STOP: ${nameClash(by)}`;
   else if (done) result.already_done = alreadyDone(ctx, by, input.target);
