@@ -7,8 +7,10 @@
 // 2. POST /test/sql: a list of [sql, ...params] as one real D1 batch.
 // 3. With FAKE_VECTORS set, a stand-in for Workers AI and Vectorize that knows nothing about
 //    people or privacy, like the real ones.
+// 4. With SEAMS set, one of everything that can be added to the hub (seams.ts).
 import hub from '../src/index';
 import type { Env } from '../src/env';
+import { addSeams, connectorCalls } from './seams';
 
 const arrived = new Map<string, number>();
 
@@ -54,7 +56,9 @@ const fakes = {
 
 export default {
   ...hub,
-  async fetch(req: Request, env: Env & { FAKE_VECTORS?: string }, ctx: ExecutionContext) {
+  async fetch(req: Request, env: Env & { FAKE_VECTORS?: string; SEAMS?: string }, ctx: ExecutionContext) {
+    if (env.SEAMS) addSeams();
+    if (new URL(req.url).pathname === '/api/test/connector') return Response.json(connectorCalls);
     if (new URL(req.url).pathname === '/api/test/sql') {
       const list = (await req.json()) as Array<[string, ...unknown[]]>;
       try {

@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { connectorEnabled, connectors } from '../core/connectors';
 import { HubError } from '../core/errors';
 import { putSetting } from '../core/settings';
 import { summaryOptions, summarySections, weeklySummary, type SummaryOptions } from '../core/summary';
@@ -24,7 +25,11 @@ summaryAdmin.get('/summary', async (c) => {
 });
 
 async function settings(ctx: HubContext) {
-  return { summary: await summaryOptions(ctx), sections: summarySections.map((s) => ({ id: s.id, title: s.title })) };
+  return {
+    summary: await summaryOptions(ctx),
+    sections: summarySections.map((s) => ({ id: s.id, title: s.title })),
+    connectors: await Promise.all(connectors.map(async (c) => ({ name: c.name, label: c.label, enabled: await connectorEnabled(ctx, c.name) }))),
+  };
 }
 
 summaryAdmin.get('/settings', async (c) => {
@@ -45,7 +50,12 @@ function summaryFrom(raw: unknown, was: SummaryOptions): SummaryOptions {
 summaryAdmin.put('/settings', requireOwner, async (c) => {
   const ctx = c.get('ctx');
   needsEvents(ctx);
-  const body = (await c.req.json().catch(() => null)) as { summary?: unknown } | null;
+  const body = (await c.req.json().catch(() => null)) as { summary?: unknown; connectors?: unknown } | null;
+  const toggles = Object.entries(body?.connectors && typeof body.connectors === 'object' ? body.connectors : {});
+  if (toggles.some(([name, on]) => typeof on !== 'boolean' || !connectors.some((x) => x.name === name))) {
+    throw new HubError('validation_error', 'connectors: {"<name>": true|false} for a connector this hub has.', { field: 'connectors' });
+  }
   if (body?.summary && typeof body.summary === 'object') await putSetting(ctx, 'summary', summaryFrom(body.summary, await summaryOptions(ctx)));
+  for (const [name, on] of toggles) await putSetting(ctx, `connector.${name}`, on);
   return c.json({ ok: true, ...(await settings(ctx)) });
 });

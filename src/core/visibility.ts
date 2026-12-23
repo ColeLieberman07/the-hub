@@ -74,6 +74,19 @@ export const redactEvent = (e: Pick<EventRow, 'id' | 'schema_version' | 'at' | '
   payload: '{}',
 });
 
+/**
+ * May the hub owner see the caller's work on this item, and under which topic is it?
+ * Asked before anything about it leaves through something the owner controls.
+ */
+export async function ownerView(ctx: HubContext, target: string, topic?: string | null): Promise<{ visible: boolean; topic: string | null }> {
+  if (!ctx.team) return { visible: true, topic: topic ?? null };
+  const filed = `COALESCE(?3, ${topicOf('?2', '?4')})`;
+  const row = await ctx.env.DB.prepare(`SELECT ${visibleRecord('?1', { person: '?2', topic: filed, item: '?4' })} AS visible, ${filed} AS topic`)
+    .bind(OWNER, ctx.caller.user, topic ?? null, target)
+    .first<{ visible: number; topic: string | null }>();
+  return { visible: row?.visible === 1, topic: row?.topic ?? null };
+}
+
 type ClaimState = ClaimRow['state'];
 
 /**

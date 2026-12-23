@@ -29,6 +29,8 @@ interface Suite {
   worker?: 'previous';
   /** Stand-in for Workers AI and Vectorize (see worker.ts). */
   vectors?: true;
+  /** Register the test-only tool, connector, export format and summary section (seams.ts). */
+  seams?: true;
 }
 const SUITES: Record<string, Suite> = {
   verify: { script: 'scripts/verify.ts' },
@@ -39,6 +41,7 @@ const SUITES: Record<string, Suite> = {
   'team-race': { script: 'test/team-race.ts' },
   invites: { script: 'test/invites.ts' },
   audit: { script: 'test/audit.ts' },
+  seams: { script: 'test/seams-test.ts', seams: true },
   trigger: { script: 'test/trigger.ts' },
   compat: { script: 'test/compat.ts' },
   'verify-0008': { script: 'scripts/verify.ts', schema: '0008' },
@@ -110,7 +113,7 @@ async function startServer(state: string, suite: Suite): Promise<{ url: string; 
   const root = suite.worker === 'previous' ? oldRoot : ROOT;
   const config = suite.worker === 'previous' ? join(oldRoot, 'test/wrangler.jsonc') : CONFIG;
   const [port, inspector] = [await freePort(), await freePort()];
-  const p = spawn(process.execPath, [WRANGLER, 'dev', '-c', config, ...(AI ? [] : ['--local']), ...(suite.vectors && !AI ? ['--var', 'FAKE_VECTORS:1'] : []), '--ip', '127.0.0.1', '--port', String(port), '--inspector-port', String(inspector), '--persist-to', state, '--env-file', envFile, '--show-interactive-dev-session=false'], { cwd: root });
+  const p = spawn(process.execPath, [WRANGLER, 'dev', '-c', config, ...(AI ? [] : ['--local']), ...(suite.vectors && !AI ? ['--var', 'FAKE_VECTORS:1'] : []), ...(suite.seams ? ['--var', 'SEAMS:1'] : []), '--ip', '127.0.0.1', '--port', String(port), '--inspector-port', String(inspector), '--persist-to', state, '--env-file', envFile, '--show-interactive-dev-session=false'], { cwd: root });
   servers.push(p);
   let log = '';
   p.stdout!.on('data', (d) => (log += d));

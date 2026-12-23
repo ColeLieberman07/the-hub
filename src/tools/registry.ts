@@ -323,6 +323,7 @@ export const tools = [
           ? `CLAIMED ${r.target}${r.step ? ` step ${r.step}` : ''}${r.renewed ? ' (renewed)' : ''} until ${r.expires_at}.${r.took_over_from ? ` Took over an expired claim from ${r.took_over_from}.` : ''} ${r.advice}`
           : `REFUSED ${r.target}: ${r.advice}`,
         r.already_done ? alreadyDoneText(r.already_done, ctx.now) : null,
+        ...(r.connector_notes ?? []),
       ]
         .filter(Boolean)
         .join('\n');

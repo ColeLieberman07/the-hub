@@ -1,4 +1,5 @@
 import type { HubContext } from '../env';
+import { lookupBeforeClaim, writeBackAfterDone } from './connectors';
 import { HubError } from './errors';
 import { intent, intentKey, ledgerFor, type Intent, type IntentInput, type LedgerRow } from './ledger';
 import { agentName, storedAgent } from './team';
@@ -271,6 +272,8 @@ export interface ClaimInput extends IntentInput {
 }
 
 export interface ClaimResult {
+  /** What outside systems say about the item (see connectors.ts). Advice only. */
+  connector_notes?: string[];
   claimed: boolean;
   status: 'claimed' | 'refused';
   target: string;
@@ -334,6 +337,8 @@ export async function claim(ctx: HubContext, input: ClaimInput): Promise<ClaimRe
   const expires = now + (input.ttl_minutes ?? DEFAULT_TTL_MINUTES) * 60_000;
   const it = intent(ctx, input, { state: 'in_progress', event: 'claimed', expires });
   const { q } = it;
+  const advice = await lookupBeforeClaim(ctx, input);
+  const external = advice.length ? { connector_notes: advice } : {};
 
   const results = await db.batch([
     it.sql(q.HEAL),
@@ -378,6 +383,7 @@ export async function claim(ctx: HubContext, input: ClaimInput): Promise<ClaimRe
       event_id: ev.id,
       advice: `You hold ${it.key} until ${iso(expires)}. Do the work, then call log with done or failed (or released if you stop).`,
       ...step,
+      ...external,
     };
     const lapsed = matching.find((r) => r.state === 'expired' || (r.state === 'in_progress' && !isLiveRow(r, now)));
     if (lapsed?.holder_agent && lapsed.holder_agent !== caller.agent) result.took_over_from = agentName(ctx, lapsed.holder_agent);
@@ -413,6 +419,7 @@ export async function claim(ctx: HubContext, input: ClaimInput): Promise<ClaimRe
       ? `STOP: ${who} already completed ${it.key}${as}. Do not do it again. Only if the user wants a deliberate follow-up, claim it with a step, e.g. step "follow-up-1".`
       : `STOP: ${who} is working on ${it.key}${as} until ${iso(by.expires_at)}. Do not act on it.`,
     ...step,
+    ...external,
   };
   if (otherContact(it, by)) result.advice = `STOP: ${nameClash(by)}`;
   else if (done) result.already_done = alreadyDone(ctx, by, input.target);
@@ -456,8 +463,11 @@ export async function log(ctx: HubContext, input: LogInput): Promise<LogResult> 
   const results = await ctx.env.DB.batch([...plan.stmts, bumpRev(ctx.env.DB)]);
   const out = plan.finish(results.slice(0, plan.stmts.length));
   if (out instanceof HubError) throw out;
+  if (isNewDone(out)) writeBackAfterDone(ctx, input);
   return out;
 }
+
+const isNewDone = (r: LogResult): boolean => r.status === 'done' && !r.already_done;
 
 export const MAX_LOG_MANY = 50;
 
@@ -476,6 +486,7 @@ export async function logMany(ctx: HubContext, inputs: LogInput[]): Promise<LogM
   let i = 0;
   return plans.map((p, n) => {
     const out = p.finish(results.slice(i, (i += p.stmts.length)));
+    if (!(out instanceof HubError) && isNewDone(out)) writeBackAfterDone(ctx, inputs[n]!);
     return out instanceof HubError ? { ok: false, target: inputs[n]!.target, status: inputs[n]!.status, error: out.toBody() } : { ok: true, result: out };
   });
 }
