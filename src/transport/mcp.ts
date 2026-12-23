@@ -7,7 +7,7 @@ import { HubError } from '../core/errors';
 import { executeTool } from '../tools/execute';
 import { toolByName, toolList, type AnyTool } from '../tools/registry';
 
-export const SERVER_VERSION = '1.4.0';
+export const SERVER_VERSION = '1.5.0';
 
 const INSTRUCTIONS = `The hub is the shared memory and work log for all of the user's AI agents (Claude, ChatGPT, n8n and others). It covers everything the user does: finding and buying (job search, travel booking, sales outreach, research, purchases, content publishing) and the user's own projects (building software, writing applications, any ongoing work).
 Items are named verb:entity:item, lowercase with hyphens; the entity is the organization, person, product, place or project. Examples: apply:shopify:backend-intern-w27, book:air-canada:yyz-sfo-2027-03-14, email:acme-corp:jane-doe-intro, research:arxiv:2403-01234, buy:best-buy:sony-wh1000xm6, build:the-hub:log-many, write:acme-corp:cover-letter.

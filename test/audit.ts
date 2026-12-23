@@ -159,7 +159,10 @@ section('Administration is logged');
 {
   await addAgent(OWNER, 'n8n-two');
   await admin('/agents/n8n-two/revoke', 'POST');
-  await admin('/purge', 'POST', { entity: 'acme', topic: 'canary-owner' });
+  const counted = async () => (await sql([`SELECT COUNT(*) AS n FROM actions WHERE target LIKE '%:acme:%' AND user_id = 'owner'`])).body.results[0][0].n as number;
+  const had = await counted();
+  const purged = (await admin('/purge', 'POST', { entity: 'acme', topic: 'canary-owner' })).body;
+  ok('the purge count isn’t inflated by the event triggers', purged.actions === had && had > 0, { purged: purged.actions, had });
   const all = (await audit(OWNER)).entries;
   ok('agent keys', ['created', 'revoked'].every((o) => all.some((e) => e.kind === 'agent' && e.outcome === o && e.subject === 'n8n-two')));
   ok('a purge leaves a note of itself and none of the text', all.some((e) => e.kind === 'data' && e.outcome === 'purged') && !all.some((e) => e.person === 'owner' && String(e.subject).startsWith('write:acme:')), all.filter((e) => e.kind === 'data'));

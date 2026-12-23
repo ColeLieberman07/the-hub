@@ -87,5 +87,12 @@ section('Unsharing while others read');
   ok(`0 of ${10 * N} reads that started after unsharing show anything`, after === 0, after);
 }
 
+section('The event log after all those races');
+{
+  const [[n]] = (await sql([`SELECT (SELECT COUNT(*) FROM actions) AS actions, (SELECT COUNT(*) FROM events WHERE source = 'actions') AS events,
+    (SELECT COUNT(*) FROM actions a JOIN events e ON e.source = 'actions' AND e.source_id = CAST(a.id AS TEXT) AND e.person = a.user_id AND e.outcome = a.status AND e.subject = a.target) AS same`])).body.results as Array<Array<{ actions: number; events: number; same: number }>>;
+  ok(`exactly one event per action, same person, item and outcome (${n!.actions})`, n!.actions > 0 && n!.events === n!.actions && n!.same === n!.actions, n);
+}
+
 console.log(`against ${BASE}`);
 process.exit(summary());

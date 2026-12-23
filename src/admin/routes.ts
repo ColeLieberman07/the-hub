@@ -236,10 +236,10 @@ admin.post('/purge', requireOwner, async (c) => {
   const held = (table: string) => (team ? `AND ${personOf(table)} = 'owner'` : '');
   const ids = topic ? (await db.prepare(`SELECT id FROM memories WHERE topic = ?1 ${mine}`).bind(topic).all<{ id: string }>()).results.map((r) => r.id) : [];
   const results = await db.batch([
-    db.prepare(`DELETE FROM actions WHERE ?1 IS NOT NULL AND target LIKE ?1 ${mine}`).bind(pattern),
-    db.prepare(`DELETE FROM claims WHERE ?1 IS NOT NULL AND target LIKE ?1 ${held('claims')}`).bind(pattern),
+    db.prepare(`DELETE FROM actions WHERE ?1 IS NOT NULL AND target LIKE ?1 ${mine} RETURNING 1`).bind(pattern),
+    db.prepare(`DELETE FROM claims WHERE ?1 IS NOT NULL AND target LIKE ?1 ${held('claims')} RETURNING 1`).bind(pattern),
     db.prepare(`UPDATE memories SET replaces_id = NULL, replaced_by = NULL WHERE ?1 IS NOT NULL AND topic = ?1 ${mine}`).bind(topic ?? null),
-    db.prepare(`DELETE FROM memories WHERE ?1 IS NOT NULL AND topic = ?1 ${mine}`).bind(topic ?? null),
+    db.prepare(`DELETE FROM memories WHERE ?1 IS NOT NULL AND topic = ?1 ${mine} RETURNING 1`).bind(topic ?? null),
     db.prepare(`DELETE FROM ledger WHERE ?1 IS NOT NULL AND target LIKE ?1 ${held('ledger')}`).bind(pattern),
     ...(team ? [db.prepare(`DELETE FROM person_items WHERE ?1 IS NOT NULL AND target LIKE ?1 ${mine}`).bind(pattern)] : []),
     bumpRev(db),
@@ -251,5 +251,6 @@ admin.post('/purge', requireOwner, async (c) => {
     subject: org ?? topic ?? null,
     payload: { entity: org ?? null, topic: topic ?? null, memories: ids.length },
   });
-  return c.json({ ok: true, actions: results[0]!.meta.changes, claims: results[1]!.meta.changes, memories: results[3]!.meta.changes });
+  // Counted from RETURNING: D1's `changes` includes what the event and search triggers delete.
+  return c.json({ ok: true, actions: results[0]!.results.length, claims: results[1]!.results.length, memories: results[3]!.results.length });
 });

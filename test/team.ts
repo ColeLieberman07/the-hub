@@ -96,7 +96,8 @@ section('Every way a teammate can read');
       await asDash(who.login, `/target/${encodeURIComponent(t)}`);
     }
     await as(who.key, 'check', { target: 'apply:acme:x', url: 'https://jobs.test/42' });
-    for (const p of ['/pulse', '/snapshot', '/agents', '/team', '/aliases', '/search?q=aisle%20seats', `/memory/${canaryFact}`]) await asDash(who.login, p);
+    for (const p of ['/pulse', '/snapshot', '/agents', '/team', '/aliases', '/search?q=aisle%20seats', `/memory/${canaryFact}`, '/audit?limit=200', '/audit?person=owner', '/summary', '/settings']) await asDash(who.login, p);
+    heard.push(await (await fetch(`${BASE}/api/admin/audit/export`, { headers: { authorization: `Bearer ${who.login}` } })).text());
     const m = await mcp(`${BASE}/mcp/${who.key}`, 'tools/call', { name: 'briefing', arguments: { topic: secret.topic } });
     heard.push(JSON.stringify(m.body).replaceAll(`topic=${secret.topic}`, '').replaceAll(`KNOWN ${secret.topic}`, '').replaceAll(`"topic":"${secret.topic}"`, ''));
   }
