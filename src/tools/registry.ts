@@ -42,9 +42,35 @@ export interface ToolDef<S extends z.ZodObject = z.ZodObject> {
   readOnly: boolean;
   destructive?: boolean;
   idempotent?: boolean;
+  /** How what this tool does shows up in the audit, the dashboard feed and the weekly summary. */
+  audit: ToolAudit;
   example: z.input<S>;
   run(ctx: HubContext, input: z.output<S>): Promise<ToolOutput>;
 }
+
+export interface ToolAudit {
+  /** Event kind its writes appear as. Tools may share one. */
+  kind: string;
+  /** What a person calls that kind, e.g. "Work item". */
+  label: string;
+  category: 'work' | 'knowledge' | 'team' | 'admin' | 'other';
+  /**
+   * 'triggers': it writes actions or memories, which the database mirrors into events.
+   * 'call': executeTool records one event per successful call (see `event`). 'none': it only reads.
+   */
+  records: 'triggers' | 'call' | 'none';
+  /** The one-line description of an event of this kind, from its payload. */
+  detail?: (payload: Record<string, unknown>) => string | null;
+  /** The proof of a finished action, from its payload. */
+  receipt?: (payload: Record<string, unknown>) => string | null;
+  /** 'call' only: what to record. Return only what is safe to keep; raw input is never stored. */
+  event?: (input: Record<string, unknown>, data: Record<string, unknown>) => { outcome?: string; subject?: string | null; topic?: string | null; payload?: Record<string, unknown> };
+}
+
+const text = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
+/** Work items and shared facts: the kinds the database triggers write. */
+const ITEM = { kind: 'item', label: 'Work item', category: 'work', detail: (p: Record<string, unknown>) => text(p.note), receipt: (p: Record<string, unknown>) => text(p.receipt) } as const;
+const MEMORY = { kind: 'memory', label: 'Shared fact', category: 'knowledge', detail: (p: Record<string, unknown>) => text(p.fact) } as const;
 
 function define<S extends z.ZodObject>(def: ToolDef<S>): ToolDef<S> {
   return def;
@@ -134,6 +160,7 @@ function warningLines(warnings: Array<{ message: string; similar?: Array<{ id: s
 export const tools = [
   define({
     name: 'briefing',
+    audit: { ...ITEM, records: 'none' },
     title: 'Get hub briefing',
     description:
       'Call ONCE at the start of a task, with your topic, BEFORE choosing or starting anything. For a project topic (e.g. "the-hub") it ' +
@@ -155,6 +182,7 @@ export const tools = [
 
   define({
     name: 'remember',
+    audit: { ...MEMORY, records: 'triggers' },
     title: 'Remember a fact',
     description:
       'Save one durable fact to the shared memory every connected agent reads. Call it when the user states a preference, makes a decision, ' +
@@ -185,6 +213,7 @@ export const tools = [
 
   define({
     name: 'recall',
+    audit: { ...MEMORY, records: 'none' },
     title: 'Search shared memory',
     description:
       'Look up facts in the shared memory. Use it when you need something specific the briefing didn\'t show: ' +
@@ -214,6 +243,7 @@ export const tools = [
 
   define({
     name: 'forget',
+    audit: { ...MEMORY, records: 'triggers' },
     title: 'Forget a fact',
     description:
       'Retire a fact that is wrong or no longer true, so other agents stop acting on it. It stays in the history (visible on the dashboard) ' +
@@ -232,6 +262,7 @@ export const tools = [
 
   define({
     name: 'check',
+    audit: { ...ITEM, records: 'none' },
     title: 'Check an item',
     description:
       'Full state and history of ONE item, just before an irreversible action on it (applying, booking, emailing, buying, publishing). ' +
@@ -260,6 +291,7 @@ export const tools = [
 
   define({
     name: 'claim',
+    audit: { ...ITEM, records: 'triggers' },
     title: 'Claim an item',
     description:
       'Reserve an item BEFORE an irreversible action on it (submit an application, book a flight, email a lead, buy a product, publish a ' +
@@ -300,6 +332,7 @@ export const tools = [
 
   define({
     name: 'log',
+    audit: { ...ITEM, records: 'triggers' },
     title: 'Log an item',
     description:
       'Record ONE item\'s stage. To record several items, use log_many (one call for the whole list) instead of calling log repeatedly. ' +
@@ -347,6 +380,7 @@ export const tools = [
 
   define({
     name: 'log_many',
+    audit: { ...ITEM, records: 'triggers' },
     title: 'Log a list of items',
     description:
       'Record all items of a task in ONE call, at the end. Same rules as log, all items in one transaction. Finding work: after your list ' +
@@ -426,6 +460,7 @@ export const tools = [
 
   define({
     name: 'recent',
+    audit: { ...ITEM, records: 'none' },
     title: 'Recent actions',
     description:
       'List the latest events across all agents, newest first: stages, claims, outcomes and refused duplicates. Use it to answer ' +

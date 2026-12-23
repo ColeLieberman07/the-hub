@@ -55,6 +55,11 @@ await works('events-1');
 const without = await during(() => run('rollback/0010_events.sql'));
 ok(`rollback under load: every accepted write complete (${without.sent} sent, ${without.failed} told to retry)`, without.lost === 0 && without.failed < 5, without);
 await works('events-off');
+{
+  const none = await admin('/audit');
+  const feed = (await admin('/snapshot')).body.events as Array<{ kind: string; subject: string }>;
+  ok('without 0010: the audit says what to do, the feed still shows work items', none.status === 412 && none.body.error.hint.includes('db:migrate') && feed.some((e) => e.kind === 'item' && e.subject === 'email:compat:events-off'), none.body);
+}
 const again = await during(() => run('migrations/0010_events.sql'));
 ok(`migration under load: every accepted write complete (${again.sent} sent, ${again.failed} told to retry)`, again.lost === 0 && again.failed < 5, again);
 await works('events-2');

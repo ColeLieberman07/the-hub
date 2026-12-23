@@ -1,6 +1,7 @@
 import { Hono, type Context } from 'hono';
 import { cleanName, createInvite, DEFAULT_INVITE_HOURS, MAX_INVITE_HOURS } from '../auth/login';
 import { HubError } from '../core/errors';
+import { recordEvent } from '../core/events';
 import { bumpRev, iso, normalizeTopic } from '../core/util';
 import type { Env, HubContext } from '../env';
 import { requireOwner } from './access';
@@ -79,6 +80,7 @@ teamAdmin.put('/topics/:topic', async (c) => {
       : env.DB.prepare(`DELETE FROM topic_shares WHERE user_id = ?1 AND topic = ?2`).bind(caller.user, topic),
     bumpRev(env.DB),
   ]);
+  await recordEvent(c.get('ctx'), { kind: 'share', outcome: shared ? 'shared' : 'unshared', subject: topic, topic });
   return c.json({ ok: true, topic, shared });
 });
 
@@ -92,6 +94,7 @@ teamAdmin.post('/invites', requireOwner, async (c) => {
   }
   if (b.for_user !== undefined && typeof b.for_user !== 'string') throw new HubError('validation_error', 'for_user must be a handle.', { field: 'for_user' });
   const inv = await createInvite(env, now, hours, b.for_user ?? null);
+  await recordEvent(c.get('ctx'), { kind: 'team', outcome: 'invited', subject: (b.for_user as string | undefined) ?? null, payload: { invite: inv.id } });
   return c.json({ ok: true, id: inv.id, link: `${new URL(c.req.url).origin}/#invite=${inv.token}`, expires_at: iso(inv.expires_at) });
 });
 
@@ -99,6 +102,7 @@ teamAdmin.delete('/invites/:id', requireOwner, async (c) => {
   const { env, now } = c.get('ctx');
   const res = await env.DB.prepare(`UPDATE invites SET revoked_at = ?2 WHERE id = ?1 AND used_at IS NULL AND revoked_at IS NULL`).bind(c.req.param('id'), now).run();
   if (!res.meta.changes) throw new HubError('not_found', 'No open invite with that id.');
+  await recordEvent(c.get('ctx'), { kind: 'team', outcome: 'invite_revoked', payload: { invite: c.req.param('id') } });
   return c.json({ ok: true, revoked: true });
 });
 
@@ -117,5 +121,6 @@ teamAdmin.post('/people/:id/remove', requireOwner, async (c) => {
     bumpRev(db),
   ]);
   if (!res!.meta.changes) throw new HubError('not_found', `No active teammate "${id}".`);
+  await recordEvent(c.get('ctx'), { kind: 'team', outcome: 'removed', subject: id });
   return c.json({ ok: true, removed: id });
 });

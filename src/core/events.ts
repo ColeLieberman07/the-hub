@@ -45,17 +45,22 @@ export function eventsFrom(ctx: HubContext): string {
     FROM actions)`;
 }
 
-/** For a batch, so the event commits with what it describes. Empty before migration 0010. */
-export function eventStatements(ctx: HubContext, e: NewEvent): D1PreparedStatement[] {
-  if (!ctx.events) return [];
-  return [
-    ctx.env.DB.prepare(
-      `INSERT INTO events (schema_version, kind, at, person, agent, subject, topic, outcome, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
-    ).bind(SCHEMA_VERSION, e.kind, ctx.now, ctx.caller.user, ctx.caller.agent, e.subject ?? null, e.topic ?? null, e.outcome, JSON.stringify(e.payload ?? {})),
-  ];
-}
+/** What an event needs to know about who did it. */
+export type EventActor = Pick<HubContext, 'env' | 'now' | 'events'> & { caller: Pick<HubContext['caller'], 'user' | 'agent'> };
 
-export async function recordEvent(ctx: HubContext, e: NewEvent): Promise<void> {
-  const statements = eventStatements(ctx, e);
-  if (statements.length) await ctx.env.DB.batch(statements);
+/**
+ * For changes that no trigger mirrors. Call it after the change has committed: a
+ * failure is logged and never undoes or fails what already happened. No-op before 0010.
+ */
+export async function recordEvent(ctx: EventActor, e: NewEvent): Promise<void> {
+  if (!ctx.events) return;
+  try {
+    await ctx.env.DB.prepare(
+      `INSERT INTO events (schema_version, kind, at, person, agent, subject, topic, outcome, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
+    )
+      .bind(SCHEMA_VERSION, e.kind, ctx.now, ctx.caller.user, ctx.caller.agent, e.subject ?? null, e.topic ?? null, e.outcome, JSON.stringify(e.payload ?? {}))
+      .run();
+  } catch (err) {
+    console.error(JSON.stringify({ level: 'error', msg: 'event not recorded', kind: e.kind, outcome: e.outcome, error: String(err) }));
+  }
 }

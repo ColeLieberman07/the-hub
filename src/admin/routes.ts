@@ -1,11 +1,14 @@
 import { Hono } from 'hono';
 import { requireOwner } from './access';
+import { auditAdmin } from './audit';
 import { agentsAdmin } from './agents';
 import { teamAdmin } from './team';
 import { emailAdmin } from '../email/routes';
 import { importEnvKeys } from '../auth/keys';
 import { actionColumns, check, deleteAction, forceRelease, openClaims, reopen, targetHistory, toActionView, type ActionRow } from '../core/actions';
 import { HubError } from '../core/errors';
+import { listEntries } from '../core/audit';
+import { recordEvent } from '../core/events';
 import { DUPLICATE } from '../core/ledger';
 import { andVisible, forget, memoryChain, memoryColumns, meParam, reindexAll, toView, type MemoryRow } from '../core/memory';
 import { agentName } from '../core/team';
@@ -62,6 +65,7 @@ async function agentsWithSeen(ctx: HubContext) {
 
 admin.route('/agents', agentsAdmin);
 admin.route('/team', teamAdmin);
+admin.route('/audit', auditAdmin);
 admin.use('/email', requireOwner);
 admin.use('/email/*', requireOwner);
 admin.route('/email', emailAdmin);
@@ -86,7 +90,7 @@ admin.get('/snapshot', async (c) => {
   const dayStartParam = Number(c.req.query('day_start'));
   const dayStart = Number.isFinite(dayStartParam) && dayStartParam > 0 ? dayStartParam : now - (now % 86_400_000);
 
-  const [rev, agents, actions, memories, claims, stats] = await Promise.all([
+  const [rev, agents, actions, memories, claims, stats, events] = await Promise.all([
     env.DB.prepare(`SELECT v FROM meta WHERE k = 'rev'`).first<number>('v'),
     agentsWithSeen(ctx),
     env.DB.prepare(`SELECT ${actionColumns(ctx)} FROM actions a WHERE 1 ${andSeen(1)} ORDER BY id DESC LIMIT 250`).bind(...me).all<ActionRow>(),
@@ -102,6 +106,8 @@ admin.get('/snapshot', async (c) => {
     )
       .bind(dayStart, ...me)
       .first<Record<string, number>>(),
+    // The activity feed: everything the viewer may read in full, whatever kind it is.
+    listEntries(ctx, { limit: 250, feed: true }),
   ]);
 
   return c.json({
@@ -110,6 +116,7 @@ admin.get('/snapshot', async (c) => {
     now: iso(now),
     agents,
     stats: { ...stats, open_claims: claims.length },
+    events: events.entries,
     actions: actions.results.map((a) => ({ ...toActionView(ctx, a), source_key: a.source_key })),
     memories: memories.results.map((m) => ({ ...toView(ctx, m), source_key: m.source_key, forgotten_by: m.forgotten_by })),
     claims: claims.map((cl) => ({
@@ -148,6 +155,7 @@ admin.delete('/action/:id', requireOwner, async (c) => {
   const id = Number(c.req.param('id'));
   if (!Number.isInteger(id) || id <= 0) throw new HubError('validation_error', 'Action id must be a positive integer.', { field: 'id' });
   await deleteAction(c.get('ctx'), id);
+  await recordEvent(c.get('ctx'), { kind: 'data', outcome: 'deleted', payload: { events: 1 } });
   return c.json({ ok: true, deleted: id });
 });
 
@@ -235,5 +243,11 @@ admin.post('/purge', requireOwner, async (c) => {
     bumpRev(db),
   ]);
   if (ids.length && c.env.VECTORS) c.executionCtx.waitUntil(c.env.VECTORS.deleteByIds(ids).catch(() => undefined));
+  await recordEvent(c.get('ctx'), {
+    kind: 'data',
+    outcome: 'purged',
+    subject: org ?? topic ?? null,
+    payload: { entity: org ?? null, topic: topic ?? null, memories: ids.length },
+  });
   return c.json({ ok: true, actions: results[0]!.meta.changes, claims: results[1]!.meta.changes, memories: results[3]!.meta.changes });
 });

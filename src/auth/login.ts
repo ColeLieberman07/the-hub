@@ -1,4 +1,5 @@
 import { HubError } from '../core/errors';
+import { recordEvent } from '../core/events';
 import { readSchema, type Schema } from '../core/schema';
 import { OWNER } from '../core/team';
 import { bumpRev, shortId } from '../core/util';
@@ -95,6 +96,8 @@ export async function acceptInvite(env: Env, token: string, now: number, input: 
     await readInvite(env, token, now); // throws when someone else used it first
     throw new HubError('conflict', `The handle "${user}" is taken.`, { field: 'handle', hint: 'Pick another one; the invite still works.' });
   }
+  const { events } = await readSchema(db);
+  await recordEvent({ env, now, events, caller: { user, agent: 'dashboard' } }, { kind: 'team', outcome: invite.for_user ? 'new_login_key' : 'joined', subject: user });
   return { user, key };
 }
 

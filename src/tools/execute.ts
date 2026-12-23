@@ -1,5 +1,6 @@
 import type { HubContext } from '../env';
 import { fromZodIssues, HubError, toHubError } from '../core/errors';
+import { recordEvent } from '../core/events';
 import type { AnyTool, ToolOutput } from './registry';
 
 /**
@@ -21,6 +22,9 @@ export async function executeTool(ctx: HubContext, tool: AnyTool, rawInput: unkn
 
     const out = await tool.run(ctx, parsed.data);
     timing.run_ms = Math.round(performance.now() - t1);
+    if (tool.audit.records === 'call') {
+      await recordEvent(ctx, { kind: tool.audit.kind, outcome: 'ok', ...tool.audit.event?.(parsed.data as Record<string, unknown>, out.data) });
+    }
     ctx.waitUntil(touchAgent(ctx, tool.name));
     return out;
   } catch (err) {

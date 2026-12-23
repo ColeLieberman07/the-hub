@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { AGENT_NAME, generateKey, importEnvKeys, keyColumns, PALETTE, pickColor, RESERVED_AGENTS, sha256Hex, type AgentRow } from '../auth/keys';
 import { HubError } from '../core/errors';
 import { DUPLICATE } from '../core/ledger';
+import { recordEvent } from '../core/events';
 import { bumpRev, iso } from '../core/util';
 import type { Env, HubContext } from '../env';
 
@@ -118,6 +119,7 @@ agentsAdmin.post('/', async (c) => {
   ).run();
   if (!res.meta.changes) throw new HubError('conflict', `An agent named "${name}" already exists.`, { hint: 'Rotate its key instead, or pick another name.' });
   await bumpRev(c.env.DB).run();
+  await recordEvent(ctx, { kind: 'agent', outcome: 'created', subject: name });
   return c.json({ ok: true, created: true, ...connection(new URL(c.req.url).origin, name, key) });
 });
 
@@ -136,6 +138,7 @@ agentsAdmin.post('/:name/rotate', async (c) => {
     ).bind(t.key(name), k.key_hash, k.key_fp, k.key_hint, Date.now()),
     bumpRev(c.env.DB),
   ]);
+  await recordEvent(ctx, { kind: 'agent', outcome: 'rotated', subject: name });
   return c.json({ ok: true, rotated: true, ...connection(new URL(c.req.url).origin, name, key) });
 });
 
@@ -151,6 +154,7 @@ agentsAdmin.post('/:name/revoke', async (c) => {
     c.env.DB.prepare(`UPDATE ${t.table} SET status = 'revoked', key_hash = NULL, revoked_at = ?2 WHERE ${t.id} = ?1`).bind(t.key(name), Date.now()),
     bumpRev(c.env.DB),
   ]);
+  await recordEvent(ctx, { kind: 'agent', outcome: 'revoked', subject: name });
   return c.json({ ok: true, revoked: true });
 });
 
@@ -177,5 +181,6 @@ agentsAdmin.delete('/:name', async (c) => {
     throw new HubError('conflict', 'Only revoked agents created in the dashboard can be deleted.', { hint: 'Revoke it first.' });
   }
   await c.env.DB.batch([c.env.DB.prepare(`DELETE FROM ${t.table} WHERE ${t.id} = ?1`).bind(t.key(row.name)), c.env.DB.prepare(`DELETE FROM agent_seen WHERE agent = ?1`).bind(t.key(row.name)), bumpRev(c.env.DB)]);
+  await recordEvent(ctx, { kind: 'agent', outcome: 'deleted', subject: row.name });
   return c.json({ ok: true, deleted: row.name });
 });

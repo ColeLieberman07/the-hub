@@ -38,6 +38,7 @@ const SUITES: Record<string, Suite> = {
   team: { script: 'test/team.ts', vectors: true },
   'team-race': { script: 'test/team-race.ts' },
   invites: { script: 'test/invites.ts' },
+  audit: { script: 'test/audit.ts' },
   trigger: { script: 'test/trigger.ts' },
   compat: { script: 'test/compat.ts' },
   'verify-0008': { script: 'scripts/verify.ts', schema: '0008' },
