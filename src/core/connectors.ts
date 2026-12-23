@@ -37,6 +37,18 @@ export const connectors: Connector[] = [];
 
 export const CONNECTOR_TIMEOUT_MS = 3000;
 
+/**
+ * All that is kept of a failure. What an outside system answers can hold tokens or
+ * people's details, so none of it is stored or logged.
+ */
+export type ConnectorErrorCode = 'auth' | 'timeout' | 'limit' | 'error';
+
+export function errorCode(e: unknown): ConnectorErrorCode {
+  const { code, name } = (e ?? {}) as { code?: unknown; name?: unknown };
+  if (code === 'auth' || code === 'timeout' || code === 'limit') return code;
+  return name === 'TimeoutError' || name === 'AbortError' ? 'timeout' : 'error';
+}
+
 export const connectorEnabled = async (ctx: HubContext, name: string): Promise<boolean> => (await getSetting(ctx, `connector.${name}`)) === true;
 
 /** The connectors with this hook that the owner has turned on, for any of the targets. One query. */
@@ -65,7 +77,7 @@ async function withContacts(ctx: HubContext, items: Item[]): Promise<Item[]> {
 async function within<T>(work: Promise<T>): Promise<T> {
   let timer: number | null = null;
   try {
-    return await Promise.race([work, new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error('timed out')), CONNECTOR_TIMEOUT_MS)))]);
+    return await Promise.race([work, new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new DOMException('timed out', 'TimeoutError')), CONNECTOR_TIMEOUT_MS)))]);
   } finally {
     if (timer !== null) clearTimeout(timer);
   }
@@ -85,8 +97,9 @@ const itemFor = (ctx: HubContext, i: Item, topic: string | null): ConnectorItem 
 });
 
 const failure = (c: Connector, outcome: string, target: string, topic: string | null, error: unknown): NewEvent => {
-  console.warn(JSON.stringify({ level: 'warn', msg: 'connector failed', connector: c.name, outcome, error: String(error) }));
-  return { kind: 'connector', outcome, subject: target, topic, payload: { connector: c.name, error: String(error).slice(0, 200) } };
+  const code = errorCode(error);
+  console.warn(JSON.stringify({ level: 'warn', msg: 'connector failed', connector: c.name, outcome, code }));
+  return { kind: 'connector', outcome, subject: target, topic, payload: { connector: c.name, code } };
 };
 
 /**
@@ -113,7 +126,7 @@ export async function lookupBeforeClaim(ctx: HubContext, input: Item): Promise<s
     );
     return notes.filter((n): n is string => n !== null);
   } catch (e) {
-    console.warn(JSON.stringify({ level: 'warn', msg: 'connector lookup skipped', error: String(e) }));
+    console.warn(JSON.stringify({ level: 'warn', msg: 'connector lookup skipped', code: errorCode(e) }));
     return [];
   }
 }

@@ -43,7 +43,8 @@ export function addSeams(): void {
     async lookup(item) {
       call('lookup', item);
       if (item.target.includes('slow')) await new Promise(() => {});
-      if (item.target.includes('broken')) throw new Error('demo CRM is down');
+      if (item.target.includes('broken')) throw new Error('demo CRM is down: token=sk-leak-me ann@example.com');
+      if (item.target.includes('expired')) throw Object.assign(new Error('401 body'), { code: 'auth' });
       return 'already a customer';
     },
     async writeBack(item) {

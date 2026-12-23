@@ -43,6 +43,7 @@ const SUITES: Record<string, Suite> = {
   audit: { script: 'test/audit.ts' },
   seams: { script: 'test/seams-test.ts', seams: true },
   trigger: { script: 'test/trigger.ts' },
+  'no-connector': { script: 'test/no-connector.ts' },
   compat: { script: 'test/compat.ts' },
   'verify-0008': { script: 'scripts/verify.ts', schema: '0008' },
   'ledger-0008': { script: 'test/ledger.ts', schema: '0008' },

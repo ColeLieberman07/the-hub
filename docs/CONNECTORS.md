@@ -28,7 +28,7 @@ export interface Connector {
 - **Off by default.** No setting, no calls. Needs migration 0010.
 - **`lookup`** runs before every `claim` of a matching item. Its text (first 300 characters) is added to the claim's answer as `connector_notes`. It is advice and never blocks the claim.
 - **`writeBack`** runs after a newly recorded `done`, from `claim`/`log`/`log_many` or email capture, once the response is on its way. A repeated or refused `done` doesn't call it.
-- **Failures never stop work.** Each call has 3 seconds. A throw or timeout is recorded as a `connector` event (`lookup_failed`, `write_failed`).
+- **Failures never stop work.** Each call has 3 seconds. A throw or timeout is recorded as a `connector` event (`lookup_failed`, `write_failed`) with a fixed code: `auth`, `timeout`, `limit` (put it on the error's `code`) or `error`. Messages and response bodies are never stored or logged.
 - **Privacy.** A teammate's item reaches a connector only if the hub owner may see it (the topic is shared).
 
 ## What it does not do

@@ -11,7 +11,7 @@ const HUB_KINDS: Record<string, KindMeta> = {
   team: { label: 'Team', category: 'admin' },
   agent: { label: 'Agent key', category: 'admin' },
   settings: { label: 'Settings', category: 'admin' },
-  connector: { label: 'Connector', category: 'work', detail: (p) => [p.connector, p.error ?? p.ref].filter(Boolean).join(': ') || null },
+  connector: { label: 'Connector', category: 'work', detail: (p) => [p.connector, p.code ?? p.ref ?? p.record].filter(Boolean).join(': ') || null },
   data: { label: 'Data removed', category: 'admin' },
   private: { label: 'Private activity', category: 'other' },
 };
