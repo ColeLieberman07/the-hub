@@ -39,7 +39,7 @@ function Sharing({ data, api, run }: { data: TeamState; api: Api; run: Run }) {
                     label="Share"
                     icon={<Icon.Unlock size={14} />}
                     danger={false}
-                    confirmText={`Share "${t.topic}" with the team? They can read everything you have in it. You can stop later, but not take back what they've already seen.`}
+                    confirmText={`Share "${t.topic}"? Everyone on this hub, including people who join later, can read what you have in it now and anything added while it's shared, including notes, receipts and contacts. You can stop later, but not take back what they've already seen.`}
                     onConfirm={() => run(() => api.shareTopic(t.topic, true), `${t.topic} is now shared`)}
                   />
                 )}
@@ -79,11 +79,28 @@ function NameForm({ current, api, run }: { current: string; api: Api; run: Run }
   );
 }
 
+type Link = { url: string; forUser?: string; expires_at: string };
+
+/** A new invite or login link, shown once, next to the button that made it. */
+function LinkReveal({ link, onDone }: { link: Link; onDone: () => void }) {
+  return (
+    <div class="fade-in space-y-2 rounded-lg border border-line-strong bg-sunken p-3">
+      <CopyField label={link.forUser ? `New login link for ${personName(link.forUser)}` : 'Invite link'} value={link.url} />
+      <p class="text-[12px] text-muted">Send it privately: anyone with it can {link.forUser ? 'sign in as them' : 'join'}. Works once, until {fullDate(link.expires_at)}. Not shown again.</p>
+      <div class="flex justify-end">
+        <Button variant="ghost" onClick={onDone}>
+          Done
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function TeamView({ api, notify, rev }: { api: Api; notify: Notify; rev: number }) {
   const now = useNow(30_000);
   const [data, setData] = useState<TeamState | null>(null);
   const [hours, setHours] = useState('72');
-  const [link, setLink] = useState<{ url: string; forUser?: string; expires_at: string } | null>(null);
+  const [link, setLink] = useState<Link | null>(null);
 
   const load = useCallback(() => {
     api.team().then(setData).catch((e) => notify('error', (e as Error).message));
@@ -148,6 +165,7 @@ export function TeamView({ api, notify, rev }: { api: Api; notify: Notify; rev: 
                       />
                     </div>
                   )}
+                  {link?.forUser === p.id && !removed && <LinkReveal link={link} onDone={() => setLink(null)} />}
                 </li>
               );
             })}
@@ -173,17 +191,7 @@ export function TeamView({ api, notify, rev }: { api: Api; notify: Notify; rev: 
                   ]}
                 />
               </div>
-              {link && (
-                <div class="fade-in space-y-2 rounded-lg border border-line-strong bg-sunken p-3">
-                  <CopyField label={link.forUser ? `New login link for ${personName(link.forUser)}` : 'Invite link'} value={link.url} />
-                  <p class="text-[12px] text-muted">Send it privately: anyone with it can {link.forUser ? 'sign in as them' : 'join'}. Works once, until {fullDate(link.expires_at)}. Not shown again.</p>
-                  <div class="flex justify-end">
-                    <Button variant="ghost" onClick={() => setLink(null)}>
-                      Done
-                    </Button>
-                  </div>
-                </div>
-              )}
+              {link && !link.forUser && <LinkReveal link={link} onDone={() => setLink(null)} />}
             </div>
             {data.invites.length === 0 ? (
               <p class="px-4 py-3 text-[12.5px] text-subtle sm:px-5">No invites yet.</p>
