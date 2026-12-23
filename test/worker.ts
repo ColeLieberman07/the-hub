@@ -9,9 +9,14 @@
 //    people or privacy, like the real ones.
 //    GET /api/test/queries: D1 queries made since the last call.
 // 4. With SEAMS set, one of everything that can be added to the hub (seams.ts).
+// 5. With FAKE_SF set, an in-memory Salesforce (fake-salesforce.ts). GET /api/test/sf reads it,
+//    POST changes it ({reset: true} clears it first), POST /api/test/cron runs the hourly send.
 import hub from '../src/index';
 import type { Env } from '../src/env';
 import { addSeams, connectorCalls } from './seams';
+import { drainCrmWrites } from '../src/crm';
+import { forgetSessions, transport } from '../src/crm/salesforce';
+import { fake, fakeSalesforce, resetFake, type FakeState } from './fake-salesforce';
 
 const arrived = new Map<string, number>();
 
@@ -74,8 +79,24 @@ const fakes = {
 
 export default {
   ...hub,
-  async fetch(req: Request, env: Env & { FAKE_VECTORS?: string; SEAMS?: string }, ctx: ExecutionContext) {
+  async fetch(req: Request, env: Env & { FAKE_VECTORS?: string; SEAMS?: string; FAKE_SF?: string }, ctx: ExecutionContext) {
     if (env.SEAMS) addSeams();
+    if (env.FAKE_SF) transport.fetch = fakeSalesforce;
+    if (new URL(req.url).pathname === '/api/test/sf') {
+      if (req.method === 'POST') {
+        const { reset, ...patch } = (await req.json()) as Partial<FakeState> & { reset?: boolean };
+        if (reset) {
+          resetFake();
+          forgetSessions();
+        }
+        Object.assign(fake, patch);
+      }
+      return Response.json(fake);
+    }
+    if (new URL(req.url).pathname === '/api/test/cron') {
+      await drainCrmWrites(env);
+      return Response.json({ ok: true });
+    }
     if (new URL(req.url).pathname === '/api/test/connector') return Response.json(connectorCalls);
     if (new URL(req.url).pathname === '/api/test/sql') {
       const list = (await req.json()) as Array<[string, ...unknown[]]>;
@@ -94,6 +115,6 @@ export default {
     if (env.FAKE_VECTORS) env = { ...env, ...fakes } as unknown as Env;
     const gate = req.headers.get('x-test-gate')?.split('/');
     const db = gate ? gated(env.DB, gate[0]!, Number(gate[1]), Number(gate[2] ?? 2)) : env.DB;
-    return hub.fetch(req, { ...env, DB: env.SEAMS ? counted(db) : db }, ctx);
+    return hub.fetch(req, { ...env, DB: env.SEAMS || env.FAKE_SF ? counted(db) : db }, ctx);
   },
 };

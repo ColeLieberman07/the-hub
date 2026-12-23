@@ -31,6 +31,8 @@ interface Suite {
   vectors?: true;
   /** Register the test-only tool, connector, export format and summary section (seams.ts). */
   seams?: true;
+  /** Made-up Salesforce secrets and the in-memory Salesforce behind them (fake-salesforce.ts). */
+  salesforce?: true;
 }
 const SUITES: Record<string, Suite> = {
   verify: { script: 'scripts/verify.ts' },
@@ -44,6 +46,7 @@ const SUITES: Record<string, Suite> = {
   seams: { script: 'test/seams-test.ts', seams: true },
   trigger: { script: 'test/trigger.ts' },
   'no-connector': { script: 'test/no-connector.ts' },
+  salesforce: { script: 'test/salesforce.ts', salesforce: true },
   compat: { script: 'test/compat.ts' },
   'verify-0008': { script: 'scripts/verify.ts', schema: '0008' },
   'ledger-0008': { script: 'test/ledger.ts', schema: '0008' },
@@ -58,6 +61,7 @@ const SUITES: Record<string, Suite> = {
   'parallel-previous': { script: 'test/parallel.ts', worker: 'previous' },
   ui: { script: 'test/ui.ts', server: false },
   visibility: { script: 'test/visibility.ts', server: false },
+  'smoke-script': { script: 'test/smoke-script.ts', server: false },
   migrations: { script: 'test/migrations.ts', server: false },
   backup: { script: 'test/backup.ts', server: false },
 };
@@ -65,6 +69,10 @@ const named = process.argv.slice(2).filter((a) => a !== '--ai');
 // --ai uses real, rate-limited services: only the suite written for it, unless named.
 const picked = named.length ? named : AI ? ['verify'] : Object.keys(SUITES);
 for (const s of picked) if (!SUITES[s]) throw new Error(`No suite "${s}". Suites: ${Object.keys(SUITES).join(', ')}`);
+
+const SF_VARS = ['FAKE_SF:1', 'SF_LOGIN_URL:https://hub-test.my.salesforce.com', 'SF_CLIENT_ID:test-client-id', 'SF_CLIENT_SECRET:test-sf-secret-not-real', 'SF_ORG_ID:00Dxx0000001gEREAY'];
+/** Must never reach a log: the client secret, a token, and what Salesforce answered. */
+const SF_LEAK = /test-sf-secret-not-real|fake-access-token|secret-echo/;
 
 const work = mkdtempSync(join(tmpdir(), 'hub-test-'));
 const servers: ChildProcess[] = [];
@@ -112,11 +120,11 @@ function rollBackTo(state: string, schema: '0008' | '0009' | '0010'): void {
   db.close();
 }
 
-async function startServer(state: string, suite: Suite): Promise<{ url: string; p: ChildProcess }> {
+async function startServer(state: string, suite: Suite): Promise<{ url: string; p: ChildProcess; log: () => string }> {
   const root = suite.worker === 'previous' ? oldRoot : ROOT;
   const config = suite.worker === 'previous' ? join(oldRoot, 'test/wrangler.jsonc') : CONFIG;
   const [port, inspector] = [await freePort(), await freePort()];
-  const p = spawn(process.execPath, [WRANGLER, 'dev', '-c', config, ...(AI ? [] : ['--local']), ...(suite.vectors && !AI ? ['--var', 'FAKE_VECTORS:1'] : []), ...(suite.seams ? ['--var', 'SEAMS:1'] : []), '--ip', '127.0.0.1', '--port', String(port), '--inspector-port', String(inspector), '--persist-to', state, '--env-file', envFile, '--show-interactive-dev-session=false'], { cwd: root });
+  const p = spawn(process.execPath, [WRANGLER, 'dev', '-c', config, ...(AI ? [] : ['--local']), ...(suite.vectors && !AI ? ['--var', 'FAKE_VECTORS:1'] : []), ...(suite.seams ? ['--var', 'SEAMS:1'] : []), ...(suite.salesforce ? SF_VARS.flatMap((v) => ['--var', v]) : []), '--ip', '127.0.0.1', '--port', String(port), '--inspector-port', String(inspector), '--persist-to', state, '--env-file', envFile, '--show-interactive-dev-session=false'], { cwd: root });
   servers.push(p);
   let log = '';
   p.stdout!.on('data', (d) => (log += d));
@@ -124,7 +132,7 @@ async function startServer(state: string, suite: Suite): Promise<{ url: string; 
   const url = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 240; i++) {
     if (p.exitCode !== null) break;
-    if (await fetch(`${url}/health`).then((r) => r.ok, () => false)) return { url, p };
+    if (await fetch(`${url}/health`).then((r) => r.ok, () => false)) return { url, p, log: () => log.replace(/^.*env\.SF_.*$/gm, '') };
     await new Promise((r) => setTimeout(r, 250));
   }
   throw new Error(`wrangler dev did not start:\n${log.slice(-3000)}`);
@@ -159,7 +167,12 @@ try {
         cpSync(template, state, { recursive: true });
         if (suite.schema) rollBackTo(state, suite.schema);
         const server = suite.server === false ? null : await startServer(state, suite);
-        results.push(await runScript(name, server?.url ?? null, state));
+        const result = await runScript(name, server?.url ?? null, state);
+        if (suite.salesforce && SF_LEAK.test(server!.log())) {
+          result.code = 1;
+          result.out += '\n✗ a Salesforce secret or answer reached the Worker log';
+        }
+        results.push(result);
         if (server) stop(server.p);
       }
     }),

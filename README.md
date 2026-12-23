@@ -428,6 +428,10 @@ examples/n8n-workflow.json
 
 Browser extension · OAuth 2.1 for Claude/ChatGPT connectors (replacing the path key) · per-key scopes (read-only keys) · webhooks on `done`/`refused` · Zapier app from `/openapi.json`.
 
+## Salesforce (optional)
+
+Before an agent contacts someone, the claim can warn that a teammate was in touch recently; after it is done, a Task can be added to the Contact or Lead once the owner approves. Off until you turn it on. Setup: [docs/SALESFORCE.md](docs/SALESFORCE.md).
+
 ## License
 
 [MIT](LICENSE) © Cole Lieberman

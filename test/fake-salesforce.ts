@@ -33,13 +33,14 @@ export interface FakeState {
   people: FakePerson[];
   tasks: FakeTask[];
   usage: { used: number; max: number };
+  orgType: string;
   /** The next API request is answered 401, as for an expired token. */
   expireNext: boolean;
   tokens: number;
   requests: Array<{ method: string; path: string; soql: string }>;
 }
 
-const fresh = (): FakeState => ({ mode: 'ok', people: [], tasks: [], usage: { used: 1, max: 15000 }, expireNext: false, tokens: 0, requests: [] });
+const fresh = (): FakeState => ({ mode: 'ok', people: [], tasks: [], usage: { used: 1, max: 15000 }, orgType: 'Developer Edition', expireNext: false, tokens: 0, requests: [] });
 export let fake = fresh();
 export const resetFake = (patch: Partial<FakeState> = {}) => (fake = { ...fresh(), ...patch });
 
@@ -48,7 +49,7 @@ const hang = (signal?: AbortSignal | null) => new Promise<never>((_, reject) => 
 const unquote = (s: string) => s.replace(/\\(.)/g, '$1');
 
 function select(soql: string): { records: unknown[] } {
-  if (soql.includes('FROM Organization')) return { records: [{ OrganizationType: 'Developer Edition' }] };
+  if (soql.includes('FROM Organization')) return { records: [{ OrganizationType: fake.orgType }] };
   if (soql.includes('FROM Task WHERE Subject LIKE')) {
     const wanted = unquote(soql.match(/LIKE '%((?:\\.|[^'])*)%'/)![1]!);
     return { records: fake.tasks.filter((t) => t.Subject.includes(wanted)).map((t) => ({ Id: t.Id })) };
@@ -98,6 +99,18 @@ export async function fakeSalesforce(url: string, init: RequestInit): Promise<Re
     fake.tasks.push(task);
     if (fake.mode === 'hang_after_create') return hang(init.signal);
     return json({ id: task.Id, success: true }, 201);
+  }
+  if (path === '/sobjects/Contact' && init.method === 'POST') {
+    const made = body as { LastName: string; Email: string };
+    const id = `003new${fake.people.length + 1}`;
+    fake.people.push({ id, type: 'contact', email: made.Email, name: made.LastName, owner: 'Run As' });
+    return json({ id, success: true }, 201);
+  }
+  const gone = path.match(/^\/sobjects\/(Task|Contact)\/(\w+)$/);
+  if (gone && init.method === 'DELETE') {
+    if (gone[1] === 'Task') fake.tasks = fake.tasks.filter((t) => t.Id !== gone[2]);
+    else fake.people = fake.people.filter((p) => p.id !== gone[2]);
+    return new Response(null, { status: 204 });
   }
   return json([{ errorCode: 'NOT_FOUND' }], 404);
 }

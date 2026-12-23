@@ -81,7 +81,7 @@ function failure(status: number, body: unknown): SalesforceError {
 }
 
 /** One API request, with a new token and one more try when the old one has expired. */
-async function api<T>(call: CrmCall, path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+export async function api<T>(call: CrmCall, path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     const s = await session(call);
     const res = await transport.fetch(`${s.instance}${API}${path}`, {
