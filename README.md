@@ -335,6 +335,23 @@ One hub, one team. The owner signs in with `DASHBOARD_KEY`; teammates join throu
 
 **Deploying and undoing.** The Worker runs with or without migration 0009, so either can go first. To undo, roll the database back first (`node scripts/db.ts rollback 0009 --remote`), then deploy the previous Worker: that version has no privacy rules and would show teammates' rows to the owner's agents. Rolling back deletes teammates' logins, facts and events. What they finished or hold stays blocked.
 
+## Audit log and weekly summary
+
+Needs migration 0010. The dashboard has an **Audit** tab (filter by person, agent, topic, status and date; export CSV or JSON) and a weekly summary card on the Overview. Members see their own work and shared topics. The owner also sees that teammates did something private, as a person and a time, and nothing more. Nothing is emailed.
+
+| Dashboard API (`/api/admin`) | Who | |
+|---|---|---|
+| `GET /audit?person&agent&topic&status&from&to&before&limit` | all | newest first, up to 200 a page; continue with `before=next_before` |
+| `GET /audit/export?format=csv\|json` | all | same filters, up to 10,000 rows; `x-hub-truncated-before` if cut. Cells that look like formulas are prefixed with `'` |
+| `GET /summary?week&offset` | all | the week containing `week`; `offset` = your minutes east of UTC |
+| `GET /settings`, `PUT /settings` | read all, write owner | week start, sections, connectors |
+
+The log is not tamper-proof: the owner's delete and purge remove the events with the rows, and leave a note that they did.
+
+**Deploying and undoing.** The Worker runs with or without 0010. To undo, `node scripts/db.ts rollback 0010 --remote` (before rolling back 0009). Item and fact history stays in `actions` and `memories`; team, admin and connector events and settings are lost.
+
+How to add tools, event kinds, export formats, summary sections and connectors: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/CONNECTORS.md](docs/CONNECTORS.md).
+
 ## Setup (deploy your own)
 
 Requires Node 22+ and a free Cloudflare account.
@@ -379,7 +396,11 @@ src/
   core/                    the shared implementation
     actions.ts             check · claim · log · recent · reopen · force-release
     memory.ts              remember · recall · forget · version chains · reindex
-    team.ts                who may see what
+    visibility.ts          who may see what (the only copy)
+    team.ts                people and agent names
+    events.ts              the event envelope · audit.ts reads it
+    export.ts              export formats · summary.ts weekly summary
+    connectors.ts          links to outside systems (off by default)
     briefing.ts            briefing assembly + compact text rendering
     targets.ts             verb:entity:item validation with suggestions
     resolve.ts             entity aliases + link normalization
@@ -389,13 +410,13 @@ src/
   tools/registry.ts        the 9 tools: schema, model-facing description, annotations
   tools/execute.ts         the one execution path (rate limit → validate → run → seen)
   transport/               mcp.ts · rest.ts · openapi.ts
-  admin/                   dashboard API: routes · agents · team
+  admin/                   dashboard API: routes · agents · team · audit · summary
 migrations/                D1 schema migrations
 rollback/                  their undo scripts
 test/                      npm test
 web/                       Preact + Tailwind dashboard
 scripts/                   verify · race · seed (demo data)
-docs/                      dashboard screenshot
+docs/                      ARCHITECTURE · CONNECTORS · dashboard screenshot
 examples/n8n-workflow.json
 ```
 
