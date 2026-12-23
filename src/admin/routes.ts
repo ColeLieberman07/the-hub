@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { requireOwner } from './access';
 import { auditAdmin } from './audit';
+import { summaryAdmin } from './summary';
 import { agentsAdmin } from './agents';
 import { teamAdmin } from './team';
 import { emailAdmin } from '../email/routes';
@@ -66,6 +67,7 @@ async function agentsWithSeen(ctx: HubContext) {
 admin.route('/agents', agentsAdmin);
 admin.route('/team', teamAdmin);
 admin.route('/audit', auditAdmin);
+admin.route('/', summaryAdmin);
 admin.use('/email', requireOwner);
 admin.use('/email/*', requireOwner);
 admin.route('/email', emailAdmin);

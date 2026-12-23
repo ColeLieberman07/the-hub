@@ -135,6 +135,24 @@ section('The activity feed reads the same events');
   ok('facts appear beside work items, administration doesn’t', mine.some((e) => e.kind === 'item') && (await dash(sam.login, '/snapshot')).body.events.some((e: Entry) => e.kind === 'memory') && !mine.some((e) => ['team', 'agent', 'data', 'settings'].includes(e.kind)));
 }
 
+section('Weekly summary');
+{
+  const summaryFor = async (login: string, week = '') => (await dash(login, `/summary${week && `?week=${week}`}`)).body;
+  const of = (s: any, id: string) => s.sections.find((x: any) => x.id === id).rows as Array<{ label: string; value?: number; note?: string }>;
+  const mine = await summaryFor(OWNER);
+  ok('this week, Monday to Monday', new Date(mine.from).getUTCDay() === 1 && Date.parse(mine.to) - Date.parse(mine.from) === 7 * 86_400_000 && mine.events > 0, mine.from);
+  ok('finished work with its receipts', of(await summaryFor(sam.login), 'done').some((r) => r.note === 'canary-sam-receipt'));
+  ok('only what the viewer may read', !/canary-sam|canary-private/.test(JSON.stringify(mine)) && !/canary/i.test(JSON.stringify(await summaryFor(kim.login))));
+  ok('blocked duplicates are listed', of(mine, 'duplicates').length > 0, of(mine, 'duplicates'));
+  ok('another week is empty', (await summaryFor(OWNER, '2000-01-05')).events === 0);
+  ok('members can’t change settings', (await dash(sam.login, '/settings', 'PUT', { summary: { week_start: 0 } })).status === 403);
+  for (const summary of [{ week_start: 7 }, { utc_offset_minutes: 1.5 }, { sections: ['nope'] }]) ok(`${JSON.stringify(summary)} → 400`, (await admin('/settings', 'PUT', { summary })).status === 400);
+  const saved = await admin('/settings', 'PUT', { summary: { week_start: 0, sections: ['done', 'totals'] } });
+  const after = await summaryFor(OWNER);
+  ok('the owner picks the week and the sections', saved.body.summary.week_start === 0 && new Date(after.from).getUTCDay() === 0 && after.sections.map((s: any) => s.id).join() === 'done,totals', after.from);
+  ok('…and the change is logged', (await audit(OWNER)).entries.some((e) => e.kind === 'settings' && e.subject === 'summary'));
+}
+
 section('Administration is logged');
 {
   await addAgent(OWNER, 'n8n-two');
