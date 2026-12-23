@@ -20,12 +20,13 @@ const app = new Hono<AppEnv>();
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
-function makeCtx(c: Context<AppEnv>, { caller, team, events }: Schema & { caller: Caller }): HubContext {
+function makeCtx(c: Context<AppEnv>, { caller, team, events, crm }: Schema & { caller: Caller }): HubContext {
   return {
     env: c.env,
     caller,
     team,
     events,
+    crm,
     now: Date.now(),
     waitUntil: (p) => c.executionCtx.waitUntil(p.catch((e) => console.error(JSON.stringify({ level: 'error', msg: 'background task failed', error: String(e) })))),
   };

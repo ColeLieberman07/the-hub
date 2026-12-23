@@ -50,6 +50,14 @@ const unmatched = () =>
   (db.prepare(`SELECT (SELECT COUNT(*) FROM actions) - (SELECT COUNT(*) FROM events WHERE source = 'actions')
       + (SELECT COUNT(*) FROM memories) - (SELECT COUNT(*) FROM events WHERE source = 'memories' AND outcome <> 'forgotten') AS n`).get() as { n: number }).n;
 
+section('Schema 0011, then rolled back, then migrated again');
+await works('crm-1');
+for (const [step, [what, file]] of ([['rollback', 'rollback/0011_connectors.sql'], ['migration', 'migrations/0011_connectors.sql'], ['rollback', 'rollback/0011_connectors.sql']] as const).entries()) {
+  const r = await during(() => run(file));
+  ok(`${what} under load: every accepted write complete (${r.sent} sent, ${r.failed} told to retry)`, r.lost === 0 && r.failed < 5, r);
+  await works(`crm-${step + 2}`);
+}
+
 section('Schema 0010, then rolled back, then migrated again');
 await works('events-1');
 const without = await during(() => run('rollback/0010_events.sql'));

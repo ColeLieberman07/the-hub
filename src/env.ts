@@ -35,6 +35,8 @@ export interface HubContext {
   team: boolean;
   /** Migration 0010 is in place (event envelope, settings). */
   events: boolean;
+  /** Migration 0011 is in place (CRM connectors). */
+  crm: boolean;
   /** For fire-and-forget work (vector upserts) that shouldn't delay the response. */
   waitUntil: (p: Promise<unknown>) => void;
   /** Per-call timings, filled by executeTool and reported once per request (log line + Server-Timing header). */

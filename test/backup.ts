@@ -20,7 +20,7 @@ function read<T>(f: (all: (sql: string) => any[]) => T): T {
     db.close();
   }
 }
-const TABLES = ['users', 'invites', 'member_agents', 'topic_shares', 'person_items', 'actions', 'claims', 'ledger', 'memories', 'events', 'team_settings'];
+const TABLES = ['users', 'invites', 'member_agents', 'topic_shares', 'person_items', 'actions', 'claims', 'ledger', 'memories', 'events', 'team_settings', 'connector_contacts', 'connector_writes', 'connector_state'];
 const dump = () => read((all) => JSON.stringify(TABLES.map((t) => all(`SELECT * FROM "${t}" ORDER BY 1, 2`))));
 
 section('Backup and restore with teammates');
@@ -40,6 +40,9 @@ wrangler('migrations', 'apply', 'the-hub');
     UPDATE person_items SET updated_at = 77 WHERE target = 'a:b:d';
     INSERT INTO events (kind, at, person, agent, subject, outcome) VALUES ('team', 6, 'sam', 'dashboard', 'sam', 'joined');
     INSERT INTO team_settings VALUES ('summary', '{"week_start":1}', 1, 'owner');
+    INSERT INTO connector_contacts (connector, contact, approved_at, updated_at) VALUES ('salesforce', 'a@x.test', 1, 1);
+    INSERT INTO connector_writes (connector, ref, target, contact, person, agent, receipt, done_at, status, updated_at) VALUES ('salesforce', 'hw_1', 'email:b:c', 'a@x.test', 'owner', 'claude', 'r', 1, 'approval', 1);
+    INSERT INTO connector_state (connector, failures) VALUES ('salesforce', 1);
   `);
   db.close();
 }
@@ -64,12 +67,14 @@ try {
   refused = String((e as { stderr?: string }).stderr ?? e);
 }
 ok('0009 cannot be rolled back over 0010', refused.includes('Roll back newer ones first'), refused.slice(0, 300));
+tool('rollback', '0011');
+ok('0011 is undone and unregistered', applied() === '0010_events.sql' && read((all) => all(`SELECT 1 FROM sqlite_master WHERE name LIKE 'connector%'`).length) === 0);
 tool('rollback', '0010');
 ok('0010 is undone and unregistered', applied() === '0009_team.sql' && read((all) => all(`SELECT 1 FROM sqlite_master WHERE name IN ('events', 'team_settings', 'events_actions_ai')`).length) === 0);
 tool('rollback', '0009');
 ok('0009 is undone and unregistered', applied() === '0008_ledger.sql' && read((all) => all(`SELECT 1 FROM sqlite_master WHERE name IN ('users', 'person_items', 'actions_person_ai')`).length) === 0);
 ok('the owner’s events are still there, the teammate’s are not', read((all) => all(`SELECT agent FROM actions`).map((r) => r.agent).join()) === 'claude,claude');
 wrangler('migrations', 'apply', 'the-hub');
-ok('and both can be applied again', applied() === '0010_events.sql' && read((all) => all(`SELECT COUNT(*) AS n FROM events`)[0].n as number) === 2);
+ok('and all can be applied again', applied() === '0011_connectors.sql' && read((all) => all(`SELECT COUNT(*) AS n FROM events`)[0].n as number) === 2);
 
 process.exit(summary());

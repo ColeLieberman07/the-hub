@@ -231,7 +231,7 @@ admin.post('/purge', requireOwner, async (c) => {
   }
   const db = c.env.DB;
   const pattern = org ? `%:${org}:%` : null;
-  const { team } = c.get('ctx');
+  const { team, crm } = c.get('ctx');
   const mine = team ? `AND user_id = 'owner'` : '';
   const held = (table: string) => (team ? `AND ${personOf(table)} = 'owner'` : '');
   const ids = topic ? (await db.prepare(`SELECT id FROM memories WHERE topic = ?1 ${mine}`).bind(topic).all<{ id: string }>()).results.map((r) => r.id) : [];
@@ -242,6 +242,17 @@ admin.post('/purge', requireOwner, async (c) => {
     db.prepare(`DELETE FROM memories WHERE ?1 IS NOT NULL AND topic = ?1 ${mine} RETURNING 1`).bind(topic ?? null),
     db.prepare(`DELETE FROM ledger WHERE ?1 IS NOT NULL AND target LIKE ?1 ${held('ledger')}`).bind(pattern),
     ...(team ? [db.prepare(`DELETE FROM person_items WHERE ?1 IS NOT NULL AND target LIKE ?1 ${mine}`).bind(pattern)] : []),
+    // Contacts first, while the purged writes still say which they were. One other writes still use is kept.
+    ...(crm
+      ? [
+          db.prepare(
+            `DELETE FROM connector_contacts WHERE ?1 IS NOT NULL
+               AND EXISTS (SELECT 1 FROM connector_writes w WHERE w.connector = connector_contacts.connector AND w.contact = connector_contacts.contact AND w.target LIKE ?1 AND w.person = 'owner')
+               AND NOT EXISTS (SELECT 1 FROM connector_writes w WHERE w.connector = connector_contacts.connector AND w.contact = connector_contacts.contact AND NOT (w.target LIKE ?1 AND w.person = 'owner'))`,
+          ).bind(pattern),
+          db.prepare(`DELETE FROM connector_writes WHERE ?1 IS NOT NULL AND target LIKE ?1 AND person = 'owner'`).bind(pattern),
+        ]
+      : []),
     bumpRev(db),
   ]);
   if (ids.length && c.env.VECTORS) c.executionCtx.waitUntil(c.env.VECTORS.deleteByIds(ids).catch(() => undefined));

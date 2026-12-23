@@ -180,6 +180,36 @@ function check0010(name: string, d: DatabaseSync): void {
   check0010('a team database', d);
 }
 
+// ── 0011 ────────────────────────────────────────────────────────────────────
+
+{
+  section('Migration 0011');
+  const d = new DatabaseSync(':memory:');
+  d.exec(files('0011'));
+  d.exec(`
+    INSERT INTO actions (target, agent, source_key, status, note, created_at) VALUES ('email:a:b', 'claude', 'k', 'done', 'n', 5);
+    INSERT INTO team_settings VALUES ('summary', '{}', 1, 'owner');
+  `);
+  const rows = (sql: string) => d.prepare(sql).all() as any[];
+  const schemaOf = () => JSON.stringify(rows(`SELECT name, type, sql FROM sqlite_master ORDER BY name`));
+  const dataOf = () => JSON.stringify(['actions', 'claims', 'memories', 'ledger', 'events', 'team_settings', 'meta'].map((t) => rows(`SELECT * FROM "${t}" ORDER BY rowid`)));
+  const was = { schema: schemaOf(), data: dataOf() };
+  const M11 = read('migrations/0011_connectors.sql');
+  const R11 = read('rollback/0011_connectors.sql');
+  d.exec(M11);
+  ok('no existing row changes', dataOf() === was.data);
+  ok('three empty tables', ['connector_contacts', 'connector_writes', 'connector_state'].every((t) => rows(`SELECT * FROM ${t}`).length === 0));
+  d.exec(`
+    INSERT INTO connector_contacts (connector, contact, updated_at) VALUES ('salesforce', 'a@x.test', 1);
+    INSERT INTO team_settings VALUES ('connector.salesforce', 'true', 1, 'owner'), ('connector.salesforce.write', 'true', 1, 'owner');
+  `);
+  d.exec(R11);
+  ok('rollback: schema and data exactly as before, switches gone', schemaOf() === was.schema && dataOf() === was.data);
+  d.exec(M11);
+  ok('can be applied again', rows('SELECT * FROM connector_writes').length === 0);
+  ok('integrity', rows('PRAGMA integrity_check')[0].integrity_check === 'ok');
+}
+
 const backups = new URL('../backups/', import.meta.url);
 const newest = existsSync(backups) ? readdirSync(backups).filter((f) => f.endsWith('.sql')).sort().at(-1) : undefined;
 if (newest) {
