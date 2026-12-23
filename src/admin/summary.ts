@@ -31,7 +31,7 @@ async function settings(ctx: HubContext) {
   return {
     summary: await summaryOptions(ctx),
     sections: summarySections.map((s) => ({ id: s.id, title: s.title })),
-    connectors: await Promise.all(connectors.filter((c) => c.available?.(ctx) ?? true).map(async (c) => ({ name: c.name, label: c.label, enabled: await connectorEnabled(ctx, c.name) }))),
+    connectors: await Promise.all(connectors.filter((c) => c.available?.(ctx) ?? true).map(async (c) => ({ name: c.name, label: c.label, enabled: await connectorEnabled(ctx, c.name), ...(c.ownPanel ? { own_panel: true } : {}) }))),
   };
 }
 

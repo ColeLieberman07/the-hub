@@ -1,4 +1,4 @@
-import type { EmailState, EmailSync, HubEvent, HubSettings, ManagedAgent, MemoryDetail, NewKey, Pulse, Snapshot, TargetDetail, TeamState, WeeklySummary } from './types';
+import type { CrmMatch, CrmOverview, EmailState, EmailSync, HubEvent, HubSettings, ManagedAgent, MemoryDetail, NewKey, Pulse, Snapshot, TargetDetail, TeamState, WeeklySummary } from './types';
 
 export class ApiError extends Error {
   constructor(
@@ -69,6 +69,14 @@ export function createApi(key: string) {
     createInvite: (expiresHours: number, forUser?: string) => request<{ id: string; link: string; expires_at: string }>('/team/invites', { method: 'POST', body: JSON.stringify({ expires_hours: expiresHours, for_user: forUser }) }),
     revokeInvite: (id: string) => request(`/team/invites/${enc(id)}`, { method: 'DELETE' }),
     removePerson: (id: string) => request(`/team/people/${enc(id)}/remove`, { method: 'POST' }),
+    crmList: () => request<{ connectors: Array<{ name: string; label: string }> }>('/connectors'),
+    crm: (name: string) => request<CrmOverview>(`/connectors/${enc(name)}/overview`),
+    crmSave: (name: string, body: { enabled?: boolean; write?: boolean; recent_days?: number }) => request<CrmOverview>(`/connectors/${enc(name)}/settings`, { method: 'PUT', body: JSON.stringify(body) }),
+    crmTest: (name: string) => request<{ connected: boolean; org_type?: string | null; code?: string }>(`/connectors/${enc(name)}/test`, { method: 'POST' }),
+    crmWrite: (name: string, id: number, action: 'approve' | 'reject' | 'retry') => request<CrmOverview>(`/connectors/${enc(name)}/writes/${id}/${action}`, { method: 'POST' }),
+    crmMatches: (name: string, id: number) => request<{ records: CrmMatch[] }>(`/connectors/${enc(name)}/writes/${id}/matches`),
+    crmPick: (name: string, id: number, recordId: string) => request<CrmOverview>(`/connectors/${enc(name)}/writes/${id}/pick`, { method: 'POST', body: JSON.stringify({ record_id: recordId }) }),
+    crmRevoke: (name: string, contact: string) => request<CrmOverview>(`/connectors/${enc(name)}/revoke`, { method: 'POST', body: JSON.stringify({ contact }) }),
     email: () => request<EmailState>('/email'),
     emailConnect: (provider: string) => request<{ url: string }>(`/email/${enc(provider)}/connect`, { method: 'POST' }),
     emailSync: (id: string) => request<{ summary: EmailSync }>(`/email/${enc(id)}/sync`, { method: 'POST' }),

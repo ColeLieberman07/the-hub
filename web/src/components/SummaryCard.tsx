@@ -28,7 +28,7 @@ function Options({ data, save }: { data: HubSettings; save: (body: Parameters<Ap
           {s.title}
         </label>
       ))}
-      {data.connectors.map((c) => (
+      {data.connectors.filter((c) => !c.own_panel).map((c) => (
         <label key={c.name} class="flex items-center gap-1.5">
           <input type="checkbox" checked={c.enabled} onChange={() => save({ connectors: { [c.name]: !c.enabled } })} />
           Connect {c.label}

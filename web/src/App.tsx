@@ -55,7 +55,7 @@ const TABS: Array<{ id: Tab; label: string; about: string }> = [
   { id: 'audit', label: 'Audit', about: 'Every change on this hub: who, what and when. Filter it or take it with you.' },
   { id: 'agents', label: 'Agents', about: 'Every platform you’ve connected to the hub, with its key and what it has contributed.' },
   { id: 'team', label: 'Team', about: 'Who is on this hub, and which of your topics they can see.' },
-  { id: 'connections', label: 'Connections', about: 'Email accounts the hub reads (read-only) for application updates, deadlines, bookings and receipts.' },
+  { id: 'connections', label: 'Connections', about: 'Your CRM, and the email accounts the hub reads (read-only) for application updates, deadlines, bookings and receipts.' },
 ];
 /** Team needs migration 0009, audit 0010; email belongs to the owner. */
 const tabsFor = (v: Viewer | null) => TABS.filter((t) => (t.id === 'team' ? v?.team : t.id === 'audit' ? v?.events : t.id === 'connections' ? v?.owner : true));

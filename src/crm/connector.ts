@@ -25,6 +25,7 @@ export function crmConnector(adapter: CrmAdapter): Connector & { adapter: CrmAda
   return {
     name: adapter.name,
     label: adapter.label,
+    ownPanel: true,
     adapter,
     available: (ctx) => ctx.crm,
     matches: (target) => VERBS.test(target),

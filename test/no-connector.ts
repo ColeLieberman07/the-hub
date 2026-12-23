@@ -19,6 +19,8 @@ section('No connector turned on');
   ok('nothing about connectors in the audit', audit.every((e) => e.kind !== 'connector'), audit);
   const settings = (await admin('/settings')).body;
   ok('every connector is off', settings.connectors.every((c: { enabled: boolean }) => !c.enabled), settings.connectors);
+  const listed = await admin('/connectors');
+  ok('the dashboard’s list answers, with or without migration 0011', listed.status === 200 && Array.isArray(listed.body.connectors), listed.body);
 }
 
 process.exit(summary());

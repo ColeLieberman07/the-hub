@@ -26,6 +26,8 @@ export interface Connector {
   /** Lowercase slug; `connector.<name>` in team_settings turns it on. */
   name: string;
   label: string;
+  /** Has its own place in the dashboard, so it isn't listed with the summary options. */
+  ownPanel?: true;
   /** Which items concern it, e.g. target.startsWith('email:'). */
   matches(target: string): boolean;
   /** Can it work on this database at all? Unavailable ones are not listed or called. */

@@ -279,6 +279,14 @@ section('D1 limits');
   ok(`50 new dones: all queued, 3 sent at once, ${q} queries`, r.body.result?.logged === 50 && queued === 50 && (await sf()).tasks.length === 3 && q >= 10 && q <= 40, { q, queued, tasks: (await sf()).tasks.length });
 }
 
+section('What the dashboard loads');
+{
+  ok('the owner sees the connector listed', (await admin('/connectors')).body.connectors.map((c: any) => c.name).join() === 'salesforce');
+  ok('teammates don’t', (await dash(sam.login, '/connectors')).status === 403);
+  const s = (await admin('/settings')).body.connectors;
+  ok('it has its own panel, not a summary option', s.length === 1 && s[0].own_panel === true, s);
+}
+
 section('Audit, export and purge');
 {
   const all = await events();

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'preact/hooks';
 import type { Api } from '../lib/api';
 import { cx, timeAgo, useNow } from '../lib/format';
 import type { EmailConnection, EmailProvider, EmailState } from '../lib/types';
+import { CrmPanel } from './CrmPanel';
 import { Icon } from './Icons';
 import { Button, ConfirmButton, EmptyState, Mono, Panel, PanelHeader, SkeletonRows } from './ui';
 
@@ -113,6 +114,11 @@ function ConnectButton({ p, api, notify, ready }: { p: EmailProvider; api: Api; 
 
 export function ConnectionsView({ api, notify, rev }: { api: Api; notify: Notify; rev: number }) {
   const [state, setState] = useState<EmailState | null>(null);
+  // Empty until the database has migration 0011.
+  const [crms, setCrms] = useState<Array<{ name: string; label: string }>>([]);
+  useEffect(() => {
+    api.crmList().then((r) => setCrms(r.connectors), (e) => notify('error', (e as Error).message));
+  }, [api, notify]);
   const now = useNow(30_000);
   const load = useCallback(() => {
     api.email().then(setState, (e) => notify('error', (e as Error).message));
@@ -132,6 +138,9 @@ export function ConnectionsView({ api, notify, rev }: { api: Api; notify: Notify
   if (!state) return <Panel><SkeletonRows rows={4} /></Panel>;
   return (
     <div class="space-y-6">
+      {crms.map((c) => (
+        <CrmPanel key={c.name} name={c.name} label={c.label} api={api} notify={notify} rev={rev} />
+      ))}
       <Panel>
         <PanelHeader icon={<Icon.Lock size={15} />} title="Email accounts" count={state.connections.length}>
           <div class="flex gap-2">

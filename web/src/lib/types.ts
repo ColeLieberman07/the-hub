@@ -101,7 +101,7 @@ export interface WeeklySummary {
 export interface HubSettings {
   summary: { week_start: number; utc_offset_minutes: number; sections: string[] | null };
   sections: Array<{ id: string; title: string }>;
-  connectors: Array<{ name: string; label: string; enabled: boolean }>;
+  connectors: Array<{ name: string; label: string; enabled: boolean; own_panel?: boolean }>;
 }
 
 /** Who is signed in. `team`: the database has team mode. */
@@ -242,4 +242,39 @@ export interface EmailState {
   providers: EmailProvider[];
   connections: EmailConnection[];
   facts: EmailFact[];
+}
+
+export interface CrmWrite {
+  id: number;
+  status: 'approval' | 'queued' | 'sending' | 'choose' | 'no_match' | 'written' | 'failed';
+  target: string;
+  contact: string;
+  person: string;
+  agent: string;
+  done_at: string;
+  receipt: string;
+  attempts: number;
+  error_code: string | null;
+  record_id: string | null;
+}
+
+export interface CrmOverview {
+  name: string;
+  label: string;
+  configured: boolean;
+  enabled: boolean;
+  write: boolean;
+  recent_days: number;
+  usage: { used: number; max: number | null; at: string | null } | null;
+  paused_until: string | null;
+  writes: CrmWrite[];
+  approved: Array<{ contact: string; approved_at: string }>;
+}
+
+export interface CrmMatch {
+  id: string;
+  type: 'contact' | 'lead';
+  name: string | null;
+  owner: string | null;
+  status: string | null;
 }
