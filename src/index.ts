@@ -13,6 +13,7 @@ import { handleRest } from './transport/rest';
 import { toolList } from './tools/registry';
 import { oauthPublic } from './email/routes';
 import { syncAllAuto } from './email/sync';
+import { drainCrmWrites } from './crm';
 
 type AppEnv = { Bindings: Env; Variables: { ctx: HubContext } };
 
@@ -185,9 +186,10 @@ app.all('*', (c) => c.env.ASSETS.fetch(c.req.raw));
 
 export default {
   fetch: app.fetch,
-  /** Hourly cron: sync email connections set to automatic (manual-only is the default). */
+  /** Hourly cron: sync email connections set to automatic (manual-only is the default), and send due CRM writes. */
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
     const waitUntil = (p: Promise<unknown>) => ctx.waitUntil(p.catch((e) => console.error(JSON.stringify({ level: 'error', msg: 'background task failed', error: String(e) }))));
     ctx.waitUntil(syncAllAuto(env, waitUntil));
+    waitUntil(drainCrmWrites(env));
   },
 } satisfies ExportedHandler<Env>;

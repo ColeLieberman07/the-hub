@@ -31,7 +31,7 @@ async function settings(ctx: HubContext) {
   return {
     summary: await summaryOptions(ctx),
     sections: summarySections.map((s) => ({ id: s.id, title: s.title })),
-    connectors: await Promise.all(connectors.map(async (c) => ({ name: c.name, label: c.label, enabled: await connectorEnabled(ctx, c.name) }))),
+    connectors: await Promise.all(connectors.filter((c) => c.available?.(ctx) ?? true).map(async (c) => ({ name: c.name, label: c.label, enabled: await connectorEnabled(ctx, c.name) }))),
   };
 }
 
@@ -55,7 +55,7 @@ summaryAdmin.put('/settings', requireOwner, async (c) => {
   needsEvents(ctx);
   const body = (await c.req.json().catch(() => null)) as { summary?: unknown; connectors?: unknown } | null;
   const toggles = Object.entries(body?.connectors && typeof body.connectors === 'object' ? body.connectors : {});
-  if (toggles.some(([name, on]) => typeof on !== 'boolean' || !connectors.some((x) => x.name === name))) {
+  if (toggles.some(([name, on]) => typeof on !== 'boolean' || !connectors.some((x) => x.name === name && (x.available?.(ctx) ?? true)))) {
     throw new HubError('validation_error', 'connectors: {"<name>": true|false} for a connector this hub has.', { field: 'connectors' });
   }
   if (body?.summary && typeof body.summary === 'object') await putSetting(ctx, 'summary', summaryFrom(body.summary, await summaryOptions(ctx)));

@@ -42,14 +42,14 @@ section('A new export format and summary section are one entry each');
 section('A connector is off until the owner turns it on');
 {
   const s = (await admin('/settings')).body;
-  ok('listed, disabled', s.connectors.length === 1 && s.connectors[0].name === 'demo' && s.connectors[0].enabled === false, s.connectors);
+  ok('listed, disabled', s.connectors.some((x: any) => x.name === 'demo') && s.connectors.every((x: any) => x.enabled === false), s.connectors);
   const c = await rest('claim', C, { target: 'email:crm-off:ann' });
   await rest('log', C, { target: 'email:crm-off:ann', status: 'done' });
   await pause();
   ok('nothing is called', c.body.result.connector_notes === undefined && (await calls()).length === 0);
   ok('members can’t turn it on', (await dash(sam.login, '/settings', 'PUT', { connectors: { demo: true } })).status === 403);
   ok('unknown connector → 400', (await admin('/settings', 'PUT', { connectors: { nope: true } })).status === 400);
-  ok('the owner turns it on', (await admin('/settings', 'PUT', { connectors: { demo: true } })).body.connectors[0].enabled === true);
+  ok('the owner turns it on', (await admin('/settings', 'PUT', { connectors: { demo: true } })).body.connectors.find((x: any) => x.name === 'demo').enabled === true);
 }
 
 section('Lookup before claim, write-back after done');

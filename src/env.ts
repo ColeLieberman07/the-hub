@@ -14,6 +14,11 @@ export interface Env {
   MS_CLIENT_SECRET?: string;
   /** 32 random bytes, base64: AES-GCM key for stored OAuth tokens. */
   TOKEN_KEY?: string;
+  /** Salesforce connector (all four, or it stays not set up): the org's My Domain URL, the External Client App's id and secret, and the org id. */
+  SF_LOGIN_URL?: string;
+  SF_CLIENT_ID?: string;
+  SF_CLIENT_SECRET?: string;
+  SF_ORG_ID?: string;
   [secret: `HUB_KEY_${string}`]: string | undefined;
 }
 

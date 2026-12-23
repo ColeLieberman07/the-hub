@@ -34,7 +34,7 @@
     { "name": "RL_WRITE", "namespace_id": "4802", "simple": { "limit": 30, "period": 60 } }
   ],
 
-  // Hourly email sync, for connections set to automatic (manual-only by default).
+  // Hourly: email sync for connections set to automatic, and due CRM writes.
   "triggers": { "crons": ["17 * * * *"] },
 
   // Invocation logs would record the request URL, which for /mcp/<key> clients
@@ -50,4 +50,5 @@
   //   TOKEN_KEY                                          32 random bytes (base64), encrypts email OAuth tokens
   //   GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET            Gmail connect (optional, see EMAIL_SETUP.md)
   //   MS_CLIENT_ID / MS_CLIENT_SECRET                    Outlook connect (optional)
+  //   SF_LOGIN_URL, SF_CLIENT_ID, SF_CLIENT_SECRET, SF_ORG_ID   Salesforce connector (optional, see docs/SALESFORCE.md)
 }
