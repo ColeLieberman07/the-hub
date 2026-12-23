@@ -20,7 +20,7 @@ function read<T>(f: (all: (sql: string) => any[]) => T): T {
     db.close();
   }
 }
-const TABLES = ['users', 'invites', 'member_agents', 'topic_shares', 'person_items', 'actions', 'claims', 'ledger', 'memories'];
+const TABLES = ['users', 'invites', 'member_agents', 'topic_shares', 'person_items', 'actions', 'claims', 'ledger', 'memories', 'events', 'team_settings'];
 const dump = () => read((all) => JSON.stringify(TABLES.map((t) => all(`SELECT * FROM "${t}" ORDER BY 1, 2`))));
 
 section('Backup and restore with teammates');
@@ -38,6 +38,8 @@ wrangler('migrations', 'apply', 'the-hub');
     INSERT INTO ledger (intent_key, target, state, holder_agent, token, updated_at, user_id) VALUES ('a:b:c', 'a:b:c', 'done', 'sam/claude', 't', 2, 'sam');
     INSERT INTO memories (id, fact, topic, kind, source_agent, source_key, created_at, user_id) VALUES ('m_1', 'Line one' || char(10) || 'it''s two', 'trips', 'fact', 'sam/claude', 'k', 1, 'sam');
     UPDATE person_items SET updated_at = 77 WHERE target = 'a:b:d';
+    INSERT INTO events (kind, at, person, agent, subject, outcome) VALUES ('team', 6, 'sam', 'dashboard', 'sam', 'joined');
+    INSERT INTO team_settings VALUES ('summary', '{"week_start":1}', 1, 'owner');
   `);
   db.close();
 }
@@ -54,11 +56,20 @@ wrangler('execute', 'the-hub', '--yes', '--file', file);
 ok('restoring it brings back exactly the same rows, person_items included', dump() === before);
 
 section('Rollback command');
-tool('rollback', '0009');
 const applied = () => read((all) => all(`SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1`)[0].name as string);
+let refused = '';
+try {
+  tool('rollback', '0009');
+} catch (e) {
+  refused = String((e as { stderr?: string }).stderr ?? e);
+}
+ok('0009 cannot be rolled back over 0010', refused.includes('Roll back newer ones first'), refused.slice(0, 300));
+tool('rollback', '0010');
+ok('0010 is undone and unregistered', applied() === '0009_team.sql' && read((all) => all(`SELECT 1 FROM sqlite_master WHERE name IN ('events', 'team_settings', 'events_actions_ai')`).length) === 0);
+tool('rollback', '0009');
 ok('0009 is undone and unregistered', applied() === '0008_ledger.sql' && read((all) => all(`SELECT 1 FROM sqlite_master WHERE name IN ('users', 'person_items', 'actions_person_ai')`).length) === 0);
 ok('the owner’s events are still there, the teammate’s are not', read((all) => all(`SELECT agent FROM actions`).map((r) => r.agent).join()) === 'claude,claude');
 wrangler('migrations', 'apply', 'the-hub');
-ok('and can be applied again', applied() === '0009_team.sql');
+ok('and both can be applied again', applied() === '0010_events.sql' && read((all) => all(`SELECT COUNT(*) AS n FROM events`)[0].n as number) === 2);
 
 process.exit(summary());

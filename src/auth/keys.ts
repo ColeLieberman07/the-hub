@@ -1,4 +1,5 @@
-import { OWNER, TEAM_SCHEMA } from '../core/team';
+import { readFlags, SCHEMA_FLAGS, type Schema } from '../core/schema';
+import { OWNER } from '../core/team';
 import type { Caller, Env } from '../env';
 
 /**
@@ -99,14 +100,15 @@ export async function importEnvKeys(env: Env, now = Date.now()): Promise<number>
  * whether migration 0009 is in place, so that is known fresh for every request
  * without an extra round trip.
  */
-export async function resolveAgentKey(env: Env, presented: string | null | undefined): Promise<{ caller: Caller; team: boolean } | null> {
+export async function resolveAgentKey(env: Env, presented: string | null | undefined): Promise<(Schema & { caller: Caller }) | null> {
   if (!presented || presented.length < MIN_KEY_LENGTH || presented.length > 256) return null;
   const hash = await sha256Hex(presented);
-  const row = await env.DB.prepare(`SELECT a.name, a.status, ${TEAM_SCHEMA} AS team FROM (SELECT 1) LEFT JOIN agents a ON a.key_hash = ?1`)
+  const row = await env.DB.prepare(`SELECT a.name, a.status, ${SCHEMA_FLAGS} AS flags FROM (SELECT 1) LEFT JOIN agents a ON a.key_hash = ?1`)
     .bind(hash)
-    .first<{ name: string | null; status: string | null; team: number }>();
-  const team = row?.team === 1;
-  const caller = (agent: string, user = OWNER): { caller: Caller; team: boolean } => ({ caller: { agent, keyId: `${agent}:${hash.slice(0, 8)}`, user, owner: user === OWNER }, team });
+    .first<{ name: string | null; status: string | null; flags: number }>();
+  const schema = readFlags(row?.flags);
+  const team = schema.team;
+  const caller = (agent: string, user = OWNER): Schema & { caller: Caller } => ({ caller: { agent, keyId: `${agent}:${hash.slice(0, 8)}`, user, owner: user === OWNER }, ...schema });
   if (row?.name) return row.status === 'active' ? caller(row.name) : null;
 
   if (team) {

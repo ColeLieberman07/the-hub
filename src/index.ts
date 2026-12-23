@@ -4,7 +4,7 @@ import { admin } from './admin/routes';
 import { resolveAgentKey } from './auth/keys';
 import { acceptInvite, readInvite, resolveLogin } from './auth/login';
 import { HubError, toHubError } from './core/errors';
-import { hasTeamSchema } from './core/team';
+import { readSchema, type Schema } from './core/schema';
 import { iso } from './core/util';
 import type { Caller, Env, HubContext } from './env';
 import { handleMcp, SERVER_VERSION } from './transport/mcp';
@@ -20,11 +20,12 @@ const app = new Hono<AppEnv>();
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
-function makeCtx(c: Context<AppEnv>, { caller, team }: { caller: Caller; team: boolean }): HubContext {
+function makeCtx(c: Context<AppEnv>, { caller, team, events }: Schema & { caller: Caller }): HubContext {
   return {
     env: c.env,
     caller,
     team,
+    events,
     now: Date.now(),
     waitUntil: (p) => c.executionCtx.waitUntil(p.catch((e) => console.error(JSON.stringify({ level: 'error', msg: 'background task failed', error: String(e) })))),
   };
@@ -150,7 +151,7 @@ app.route('/api/admin', admin);
 async function inviteRequest(c: Context<AppEnv>): Promise<{ token: string; handle?: string; name?: string }> {
   const ip = c.req.header('cf-connecting-ip') ?? 'local';
   if (c.env.RL_WRITE && !(await c.env.RL_WRITE.limit({ key: `join:${ip}` })).success) throw new HubError('rate_limited', 'Too many attempts.', { hint: 'Wait a minute and try again.' });
-  if (!(await hasTeamSchema(c.env.DB))) throw new HubError('not_configured', 'Team mode is not set up on this hub.');
+  if (!(await readSchema(c.env.DB)).team) throw new HubError('not_configured', 'Team mode is not set up on this hub.');
   const b = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
   const text = (v: unknown) => (typeof v === 'string' ? v.slice(0, 200) : undefined);
   c.header('cache-control', 'no-store');

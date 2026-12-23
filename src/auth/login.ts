@@ -1,5 +1,6 @@
 import { HubError } from '../core/errors';
-import { hasTeamSchema, OWNER } from '../core/team';
+import { readSchema, type Schema } from '../core/schema';
+import { OWNER } from '../core/team';
 import { bumpRev, shortId } from '../core/util';
 import type { Caller, Env } from '../env';
 import { isDashboardKey, randomSecret, sha256Hex } from './keys';
@@ -21,12 +22,13 @@ const RESERVED = new Set([OWNER, 'dashboard', 'admin', 'hub', 'system', 'me', 't
 const loginCaller = (user: string): Caller => (user === OWNER ? { agent: 'dashboard', keyId: 'dashboard:admin', user, owner: true } : { agent: `${user}/dashboard`, keyId: `${user}/dashboard:login`, user, owner: false });
 
 /** Who is signing in to the dashboard, or null. Looked up on every request, so a removed person is out at once. */
-export async function resolveLogin(env: Env, presented: string | null): Promise<{ caller: Caller; team: boolean } | null> {
-  const team = await hasTeamSchema(env.DB);
-  if (await isDashboardKey(env, presented)) return { caller: loginCaller(OWNER), team };
+export async function resolveLogin(env: Env, presented: string | null): Promise<(Schema & { caller: Caller }) | null> {
+  const schema = await readSchema(env.DB);
+  const { team } = schema;
+  if (await isDashboardKey(env, presented)) return { caller: loginCaller(OWNER), ...schema };
   if (!team || !presented || presented.length > 256) return null;
   const row = await env.DB.prepare(`SELECT id FROM users WHERE login_hash = ?1 AND status = 'active' AND role = 'member'`).bind(await sha256Hex(presented)).first<{ id: string }>();
-  return row ? { caller: loginCaller(row.id), team } : null;
+  return row ? { caller: loginCaller(row.id), ...schema } : null;
 }
 
 export async function createInvite(env: Env, now: number, hours: number, forUser: string | null): Promise<{ id: string; token: string; expires_at: number }> {

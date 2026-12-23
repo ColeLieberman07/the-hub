@@ -1,7 +1,7 @@
 // Database backup and rollback (D1 has no down migrations, and `d1 export`
 // refuses databases with full-text search tables).
 //   node scripts/db.ts backup   [--remote]          read-only; writes backups/<time>-<where>.sql
-//   node scripts/db.ts rollback <0009> [--remote]   runs rollback/<n>_*.sql and unregisters the migration
+//   node scripts/db.ts rollback <NNNN> [--remote]   runs rollback/<n>_*.sql and unregisters the migration
 // Default is the local database. Extra: --persist-to <dir> for a local database elsewhere, --out <dir> for the backup file.
 // Restore: apply the migrations that existed at the time to an empty database, then
 //   npx wrangler d1 execute the-hub --file backups/<file>.sql
@@ -34,13 +34,14 @@ const literal = (v: unknown): string => (v === null || v === undefined ? 'NULL' 
 
 if (args[0] === 'backup') {
   const [tables] = query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'memories_fts%' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name <> 'd1_migrations' ORDER BY name`);
-  const names = tables!.results.map((t) => t.name as string);
+  // events last: restoring actions and memories fills it through triggers, and the saved rows then replace that.
+  const names = tables!.results.map((t) => t.name as string).sort((a, b) => Number(a === 'events') - Number(b === 'events'));
   // One call, so every table is read at (nearly) the same moment.
   const data = query(names.map((n) => `SELECT * FROM "${n}"`).join('; '));
   const lines = ['PRAGMA defer_foreign_keys = ON;', ...names.map((n) => `DELETE FROM "${n}";`)];
   names.forEach((n, i) => {
-    // Restoring events fills person_items through its trigger; the saved rows replace that.
-    if (n === 'person_items') lines.push(`DELETE FROM "${n}";`);
+    // Restoring actions fills person_items through its trigger too.
+    if (n === 'person_items' || n === 'events') lines.push(`DELETE FROM "${n}";`);
     for (const row of data[i]!.results) {
       lines.push(`INSERT INTO "${n}" (${Object.keys(row).map((c) => `"${c}"`).join(', ')}) VALUES (${Object.values(row).map(literal).join(', ')});`);
     }
@@ -66,6 +67,6 @@ if (args[0] === 'backup') {
   }
   console.log(`Rolled back ${file} (${remote ? 'remote' : 'local'}).`);
 } else {
-  console.error('Usage: node scripts/db.ts backup [--remote] | rollback <0009> [--remote]');
+  console.error('Usage: node scripts/db.ts backup [--remote] | rollback <NNNN> [--remote]');
   process.exit(1);
 }

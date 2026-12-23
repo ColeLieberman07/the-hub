@@ -1,5 +1,5 @@
-// Migrations 0008 and 0009 and their rollbacks: on a database with rows in every relevant
-// state, and 0009 also on an in-memory copy of the newest file in backups/, if there is one.
+// Migrations 0008, 0009 and 0010 and their rollbacks: on a database with rows in every relevant
+// state, and 0009 and 0010 also on an in-memory copy of the newest file in backups/, if there is one.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { ok, section, summary } from '../scripts/lib.ts';
@@ -101,6 +101,85 @@ function check0009(name: string, d: DatabaseSync): void {
 
 check0009('rows in every state', db);
 
+// ── 0010 ────────────────────────────────────────────────────────────────────
+
+const M10 = read('migrations/0010_events.sql');
+const R10 = read('rollback/0010_events.sql');
+
+/** On a database at 0009: apply, check, roll back, reapply. */
+function check0010(name: string, d: DatabaseSync): void {
+  section(`Migration 0010 on ${name}`);
+  const rows = (sql: string) => d.prepare(sql).all() as any[];
+  const n = (sql: string) => (d.prepare(sql).get() as { n: number }).n;
+  const core = ['actions', 'claims', 'memories', 'ledger', 'agents', 'users', 'person_items', 'topic_shares', 'meta'];
+  const dataOf = () => JSON.stringify(core.map((t) => rows(`SELECT * FROM "${t}" ORDER BY rowid`)));
+  const schemaOf = () => JSON.stringify(rows(`SELECT name, type, sql FROM sqlite_master ORDER BY name`));
+  const expected = () => n('SELECT COUNT(*) AS n FROM actions') + n('SELECT COUNT(*) AS n FROM memories') + n('SELECT COUNT(*) AS n FROM memories WHERE forgotten_at IS NOT NULL');
+  const events = () => n('SELECT COUNT(*) AS n FROM events');
+  const snapshot = () => JSON.stringify(rows('SELECT kind, at, person, agent, subject, topic, outcome, payload, source, source_id FROM events ORDER BY source, source_id, outcome'));
+  const was = { data: dataOf(), schema: schemaOf() };
+
+  d.exec(M10);
+  ok(`one event per action, fact and forget (${events()} events)`, events() === expected());
+  ok('no existing row changes', dataOf() === was.data);
+  ok('ids follow time', n('SELECT COUNT(*) AS n FROM events a JOIN events b ON b.id = a.id + 1 AND b.at < a.at') === 0);
+  ok('integrity', rows('PRAGMA integrity_check')[0].integrity_check === 'ok');
+  const first = snapshot();
+
+  d.exec(R10);
+  ok('rollback: schema and data exactly as before', schemaOf() === was.schema && dataOf() === was.data);
+  d.exec(M10);
+  ok('reapplied: the same events again', events() === expected() && snapshot() === first);
+  d.exec(R10);
+}
+
+{
+  // Rows with no agent to copy: a forgotten fact that doesn't say who forgot it, and blank agent names.
+  const d = new DatabaseSync(':memory:');
+  d.exec(files('0010'));
+  const rows = (sql: string) => d.prepare(sql).all() as any[];
+  d.exec(`
+    INSERT INTO actions (target, agent, source_key, status, note, created_at) VALUES ('a:b:blank', '', 'k', 'done', 'n', 5), ('a:b:c', 'claude', 'k', 'found', NULL, 2);
+    INSERT INTO claims (target, state, holder_agent, token, updated_at) VALUES ('a:b:blank', 'done', NULL, 't', 5);
+    INSERT INTO memories (id, fact, topic, kind, source_agent, source_key, created_at, active, forgotten_at, forgotten_by) VALUES
+      ('m_null', 'nobody forgot this', 't', 'fact', '', 'k', 1, 0, 7, NULL),
+      ('m_empty', 'blank forgetter', 't', 'fact', 'claude', 'k', 3, 0, 8, ''),
+      ('m_colon', 'no agent before the colon', 't', 'fact', 'claude', 'k', 4, 0, 9, ':ab12'),
+      ('m_live', 'still here', 't', 'fact', 'claude', 'k', 6, 1, NULL, NULL);
+  `);
+  section('Migration 0010 with missing agents');
+  let error = '';
+  try {
+    d.exec(M10);
+  } catch (e) {
+    error = String(e);
+  }
+  ok('the backfill accepts them', error === '', error);
+  const agents = (subject: string) => rows(`SELECT outcome, agent FROM events WHERE subject = '${subject}' ORDER BY outcome`).map((r) => `${r.outcome}:${r.agent}`).join();
+  ok('agent is "unknown" where there is none', agents('a:b:blank') === 'done:unknown' && agents('m_null') === 'forgotten:unknown,stored:unknown' && agents('m_empty') === 'forgotten:unknown,stored:claude' && agents('m_colon') === 'forgotten:unknown,stored:claude', rows('SELECT subject, outcome, agent FROM events'));
+
+  // The same through the triggers: none of these writes may be blocked.
+  d.exec(`
+    INSERT INTO actions (target, agent, source_key, status, created_at) VALUES ('a:b:later', '', 'k', 'done', 20);
+    UPDATE memories SET active = 0, forgotten_at = 21 WHERE id = 'm_live';
+    INSERT INTO memories (id, fact, topic, kind, source_agent, source_key, created_at) VALUES ('m_new', 'f', 't', 'fact', '', 'k', 22);
+  `);
+  ok('…and in the triggers', agents('a:b:later') === 'done:unknown' && agents('m_live') === 'forgotten:unknown,stored:claude' && agents('m_new') === 'stored:unknown', rows('SELECT subject, outcome, agent FROM events'));
+  d.exec(`DELETE FROM actions WHERE target = 'a:b:later'; DELETE FROM memories WHERE id = 'm_new';`);
+  ok('deleting a row deletes its events', agents('a:b:later') === '' && agents('m_new') === '');
+}
+
+{
+  const d = new DatabaseSync(':memory:');
+  d.exec(files('0010'));
+  d.exec(`
+    INSERT INTO users (id, name, created_at) VALUES ('sam', 'Sam', 1);
+    INSERT INTO actions (target, agent, source_key, status, note, created_at, topic, user_id) VALUES ('a:b:c', 'claude', 'k', 'found', 'n', 9, 't', 'owner'), ('a:b:d', 'sam/claude', 'k', 'done', NULL, 4, NULL, 'sam');
+    INSERT INTO memories (id, fact, topic, kind, source_agent, source_key, created_at, active, forgotten_at, forgotten_by) VALUES ('m_1', 'f', 't', 'fact', 'claude', 'claude:ab', 2, 0, 11, 'chatgpt:cd');
+  `);
+  check0010('a team database', d);
+}
+
 const backups = new URL('../backups/', import.meta.url);
 const newest = existsSync(backups) ? readdirSync(backups).filter((f) => f.endsWith('.sql')).sort().at(-1) : undefined;
 if (newest) {
@@ -108,13 +187,20 @@ if (newest) {
   const copy = new DatabaseSync(':memory:');
   // Same schema as when the backup was made; later migrations then run on its data.
   const has = (t: string) => sql.includes(`DELETE FROM "${t}"`);
-  if (has('person_items')) console.log(`(${newest} already has migration 0009: skipped)`);
-  else {
+  if (has('person_items')) {
+    copy.exec(files('0010'));
+    if (has('events')) copy.exec(M10);
+    copy.exec(`BEGIN;\n${sql}\nCOMMIT;`);
+    if (has('events')) copy.exec(R10);
+    check0010(`a copy of backups/${newest}`, copy);
+  } else {
     copy.exec(files('0008'));
     if (has('ledger')) copy.exec(read('migrations/0008_ledger.sql'));
     copy.exec(`BEGIN;\n${sql}\nCOMMIT;`);
     if (!has('ledger')) copy.exec(read('migrations/0008_ledger.sql'));
     check0009(`a copy of backups/${newest}`, copy);
+    copy.exec(M9);
+    check0010(`a copy of backups/${newest}`, copy);
   }
 } else console.log('(no backup to test on)');
 

@@ -33,6 +33,8 @@ export interface HubContext {
   now: number;
   /** Migration 0009 is in place. Read with every request, so the Worker runs before and after it. */
   team: boolean;
+  /** Migration 0010 is in place (event envelope, settings). */
+  events: boolean;
   /** For fire-and-forget work (vector upserts) that shouldn't delay the response. */
   waitUntil: (p: Promise<unknown>) => void;
   /** Per-call timings, filled by executeTool and reported once per request (log line + Server-Timing header). */

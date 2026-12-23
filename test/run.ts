@@ -18,13 +18,13 @@ const CONFIG = join(ROOT, AI ? 'wrangler.jsonc' : 'test/wrangler.jsonc');
 /** Each hub is a wrangler + workerd pair of a few hundred MB. */
 const MAX_SERVERS = 6;
 /** The last commit before migration 0009: what is live until the new version is deployed. */
-const PREVIOUS = 'a079a6f';
+const PREVIOUS = 'a394f0a';
 
 interface Suite {
   script: string;
   server?: false;
-  /** '0008' = this Worker on a database without migration 0009 (undone with its rollback). */
-  schema?: '0008';
+  /** This Worker on a database without the later migrations (undone with their rollbacks): '0008' or '0009'. */
+  schema?: '0008' | '0009';
   /** The previous Worker version, with its own copy of the script, on the new schema. */
   worker?: 'previous';
   /** Stand-in for Workers AI and Vectorize (see worker.ts). */
@@ -44,6 +44,8 @@ const SUITES: Record<string, Suite> = {
   'ledger-0008': { script: 'test/ledger.ts', schema: '0008' },
   'parallel-0008': { script: 'test/parallel.ts', schema: '0008' },
   'race-0008': { script: 'scripts/race.ts', schema: '0008' },
+  'verify-0009': { script: 'scripts/verify.ts', schema: '0009' },
+  'team-0009': { script: 'test/team.ts', schema: '0009', vectors: true },
   'verify-previous': { script: 'scripts/verify.ts', worker: 'previous' },
   'ledger-previous': { script: 'test/ledger.ts', worker: 'previous' },
   'parallel-previous': { script: 'test/parallel.ts', worker: 'previous' },
@@ -95,10 +97,10 @@ function checkoutPrevious(): void {
   cpSync(join(ROOT, 'dist/web'), join(oldRoot, 'dist/web'), { recursive: true });
 }
 
-/** Undo 0009 in a copied database, with the real rollback file. */
-function undo0009(state: string): void {
+/** Undo every migration after `schema` in a copied database, newest first, with the real rollback files. */
+function rollBackTo(state: string, schema: '0008' | '0009'): void {
   const db = openDb(state);
-  db.exec(readFileSync(join(ROOT, 'rollback/0009_team.sql'), 'utf8'));
+  for (const file of ['0010_events.sql', '0009_team.sql']) if (file.slice(0, 4) > schema) db.exec(readFileSync(join(ROOT, 'rollback', file), 'utf8'));
   db.close();
 }
 
@@ -147,7 +149,7 @@ try {
         const suite = SUITES[name]!;
         const state = join(work, name);
         cpSync(template, state, { recursive: true });
-        if (suite.schema === '0008') undo0009(state);
+        if (suite.schema) rollBackTo(state, suite.schema);
         const server = suite.server === false ? null : await startServer(state, suite);
         results.push(await runScript(name, server?.url ?? null, state));
         if (server) stop(server.p);

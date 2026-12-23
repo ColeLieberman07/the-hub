@@ -8,7 +8,8 @@ import { logMany, type LogInput, type LogStatus } from '../core/actions';
 import { HubError, toHubError } from '../core/errors';
 import { remember, type Kind } from '../core/memory';
 import { findSensitive } from '../core/sensitive';
-import { hasTeamSchema, OWNER } from '../core/team';
+import { readSchema } from '../core/schema';
+import { OWNER } from '../core/team';
 import { bumpRev } from '../core/util';
 import type { Env, HubContext } from '../env';
 import { BATCH, classifyBatch, shouldSkip, type Extraction } from './classify';
@@ -60,7 +61,7 @@ export function slug(text: string, max = 40): string {
 
 /** Email belongs to the owner: what it finds is theirs, and private like the rest. */
 export async function emailCtx(env: Env, waitUntil: HubContext['waitUntil']): Promise<HubContext> {
-  return { env, caller: { agent: EMAIL_AGENT, keyId: `${EMAIL_AGENT}:oauth`, user: OWNER, owner: true }, team: await hasTeamSchema(env.DB), now: Date.now(), waitUntil };
+  return { env, caller: { agent: EMAIL_AGENT, keyId: `${EMAIL_AGENT}:oauth`, user: OWNER, owner: true }, ...(await readSchema(env.DB)), now: Date.now(), waitUntil };
 }
 
 /** The "email" agent shows up in the agent manager; it has no key (it only writes from inside the Worker). */

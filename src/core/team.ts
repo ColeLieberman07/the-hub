@@ -15,12 +15,6 @@ import type { HubContext } from '../env';
 
 export const OWNER = 'owner';
 
-/** The migration's last statement creates this trigger, so it stands for all of 0009. */
-export const TEAM_SCHEMA = `EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'actions_person_ai')`;
-export async function hasTeamSchema(db: D1Database): Promise<boolean> {
-  return (await db.prepare(`SELECT ${TEAM_SCHEMA} AS team`).first<number>('team')) === 1;
-}
-
 const shares = (person: string, topic: string) => `EXISTS (SELECT 1 FROM topic_shares ts WHERE ts.user_id = ${person} AND ts.topic = ${topic})`;
 
 /**

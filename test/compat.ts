@@ -46,6 +46,21 @@ async function during(change: () => void): Promise<{ sent: number; failed: numbe
   return { sent, failed, lost: accepted.filter((t) => (has.get(t) as { complete: number }).complete !== 1).length };
 }
 
+const unmatched = () =>
+  (db.prepare(`SELECT (SELECT COUNT(*) FROM actions) - (SELECT COUNT(*) FROM events WHERE source = 'actions')
+      + (SELECT COUNT(*) FROM memories) - (SELECT COUNT(*) FROM events WHERE source = 'memories' AND outcome <> 'forgotten') AS n`).get() as { n: number }).n;
+
+section('Schema 0010, then rolled back, then migrated again');
+await works('events-1');
+const without = await during(() => run('rollback/0010_events.sql'));
+ok(`rollback under load: every accepted write complete (${without.sent} sent, ${without.failed} told to retry)`, without.lost === 0 && without.failed < 5, without);
+await works('events-off');
+const again = await during(() => run('migrations/0010_events.sql'));
+ok(`migration under load: every accepted write complete (${again.sent} sent, ${again.failed} told to retry)`, again.lost === 0 && again.failed < 5, again);
+await works('events-2');
+ok('every action and fact has its event, whatever happened in between', unmatched() === 0, unmatched());
+run('rollback/0010_events.sql');
+
 section('Schema 0009, then rolled back, then migrated again');
 await works('new-1');
 const back = await during(() => run('rollback/0009_team.sql'));
