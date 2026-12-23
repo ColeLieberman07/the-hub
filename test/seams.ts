@@ -6,7 +6,7 @@ import { summarySections } from '../src/core/summary';
 import { toolByName, toolList, type AnyTool } from '../src/tools/registry';
 import { z } from 'zod';
 
-export const connectorCalls: Array<{ hook: string; target: string; person: string; receipt: string | null }> = [];
+export const connectorCalls: Array<{ hook: string; target: string; person: string; receipt: string | null; contact: string | null }> = [];
 
 let added = false;
 export function addSeams(): void {
@@ -34,7 +34,8 @@ export function addSeams(): void {
   toolList.push(ping);
   toolByName.set(ping.name, ping);
 
-  const call = (hook: string, i: { target: string; person: string; receipt: string | null }) => connectorCalls.push({ hook, target: i.target, person: i.person, receipt: i.receipt });
+  const call = (hook: string, i: { target: string; person: string; receipt: string | null; contact: string | null }) =>
+    connectorCalls.push({ hook, target: i.target, person: i.person, receipt: i.receipt, contact: i.contact });
   connectors.push({
     name: 'demo',
     label: 'Demo CRM',

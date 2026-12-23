@@ -14,7 +14,7 @@ export interface Connector {
 }
 ```
 
-`ConnectorItem`: `target`, `step?`, `topic`, `note`, `receipt`, `person`, `agent`.
+`ConnectorItem`: `target`, `step?`, `topic`, `note`, `receipt`, `contact`, `person`, `agent`.
 
 ## Add one
 

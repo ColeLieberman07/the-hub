@@ -4,7 +4,7 @@ import { call, dash, person, share } from './people.ts';
 
 const C = keys.HUB_KEY_CLAUDE;
 const sam = await person('sam');
-const calls = async () => (await call('/api/test/connector', null)).body as Array<{ hook: string; target: string; person: string; receipt: string | null }>;
+const calls = async () => (await call('/api/test/connector', null)).body as Array<{ hook: string; target: string; person: string; receipt: string | null; contact: string | null }>;
 const callsFor = async (target: string) => (await calls()).filter((c) => c.target === target).map((c) => c.hook);
 const events = async (filter: string) => (await admin(`/audit?limit=200&${filter}`)).body.entries as Array<Record<string, any>>;
 /** Write-backs run after the response. */
@@ -71,6 +71,15 @@ section('Lookup before claim, write-back after done');
 
   await rest('log_many', C, { items: [{ target: 'email:crm-on:many-1', status: 'done' }, { target: 'email:crm-on:many-2', status: 'found' }, { target: 'write:acme:other', status: 'done' }] });
   ok('log_many: each new done that the connector handles', await settled(async () => (await callsFor('email:crm-on:many-1')).includes('writeBack')) && (await callsFor('email:crm-on:many-2')).length === 0 && (await callsFor('write:acme:other')).length === 0);
+}
+
+section('The connector is told the contact');
+{
+  const t = 'email:crm-on:mail';
+  await rest('claim', C, { target: t, contact: ' Mail@Example.COM ' });
+  await rest('log', C, { target: t, status: 'done', contact: 'mail@example.com' });
+  await settled(async () => (await callsFor(t)).length === 2);
+  ok('lowercased, on lookup and write-back', (await calls()).filter((c) => c.target === t).every((c) => c.contact === 'mail@example.com'), await calls());
 }
 
 section('An outside failure never stops the work');

@@ -1,5 +1,6 @@
 import type { Env, HubContext } from '../env';
 import { recordEvent } from './events';
+import { normalizeContact } from './ledger';
 import { getSetting } from './settings';
 import { ownerView } from './visibility';
 
@@ -13,6 +14,8 @@ export interface ConnectorItem {
   topic: string | null;
   note: string | null;
   receipt: string | null;
+  /** The email of the person being contacted, lowercase, when known. */
+  contact: string | null;
   /** Who is doing it. */
   person: string;
   agent: string;
@@ -58,7 +61,7 @@ async function within<T>(work: Promise<T>): Promise<T> {
   }
 }
 
-type Item = { target: string; step?: string | null; topic?: string | null; note?: string | null; receipt?: string | null };
+type Item = { target: string; step?: string | null; topic?: string | null; note?: string | null; receipt?: string | null; contact?: string | null };
 
 const itemFor = (ctx: HubContext, i: Item, topic: string | null): ConnectorItem => ({
   target: i.target,
@@ -66,6 +69,7 @@ const itemFor = (ctx: HubContext, i: Item, topic: string | null): ConnectorItem 
   topic,
   note: i.note ?? null,
   receipt: i.receipt ?? null,
+  contact: normalizeContact(i.contact),
   person: ctx.caller.user,
   agent: ctx.caller.agent,
 });
