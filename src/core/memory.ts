@@ -2,7 +2,8 @@ import type { HubContext } from '../env';
 import { HybridSearch } from '../search/hybrid';
 import { HubError } from './errors';
 import { findSensitive } from './sensitive';
-import { agentName, seenByTopic } from './team';
+import { agentName } from './team';
+import { seenByTopic } from './visibility';
 import { bumpRev, iso, jaccard, normalizeFact, normalizeTopic, shortId, wordSet } from './util';
 
 export const KINDS = ['preference', 'decision', 'deadline', 'fact', 'contact'] as const;

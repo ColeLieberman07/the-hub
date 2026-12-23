@@ -50,6 +50,7 @@ const SUITES: Record<string, Suite> = {
   'ledger-previous': { script: 'test/ledger.ts', worker: 'previous' },
   'parallel-previous': { script: 'test/parallel.ts', worker: 'previous' },
   ui: { script: 'test/ui.ts', server: false },
+  visibility: { script: 'test/visibility.ts', server: false },
   migrations: { script: 'test/migrations.ts', server: false },
   backup: { script: 'test/backup.ts', server: false },
 };

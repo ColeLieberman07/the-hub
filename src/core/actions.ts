@@ -1,7 +1,8 @@
 import type { HubContext } from '../env';
 import { HubError } from './errors';
 import { intent, intentKey, ledgerFor, type Intent, type IntentInput, type LedgerRow } from './ledger';
-import { agentName, personOf, seen, seenEvent, storedAgent, topicOf } from './team';
+import { agentName, storedAgent } from './team';
+import { personOf, seen, seenEvent, topicOf, viewOf } from './visibility';
 import { bumpRev, iso, normalizeTopic, relative } from './util';
 
 /**
@@ -161,27 +162,6 @@ export const itemColumns = (ctx: HubContext, me: string, notes = true) =>
        ${notes ? `, ${lastNote(ctx, 'c.target', 'c.state', me)} AS last_note, ${lastNote(ctx, 'c.target', 'm.state', me, true)} AS m_note` : ''}`
     : `c.*, ${lastNote(ctx, 'c.target', 'c.state', me)} AS last_note`;
 export const itemJoin = (ctx: HubContext, me: string) => (ctx.team ? `LEFT JOIN person_items m ON m.target = c.target AND m.user_id = ${me}` : '');
-
-/**
- * claims has one row per item for the whole team; this picks what the caller
- * gets to see. Attempts (done, held, or a hold that lapsed without an outcome)
- * concern everyone. Stages are personal: the caller's own first, then a
- * teammate's if shared, else the item looks untouched.
- */
-export function viewOf(ctx: HubContext, row: ItemRow | null | undefined): ItemView | null {
-  if (!row) return null;
-  if (!ctx.team) return { row, note: row.last_note ?? null, mine: true, private: false };
-  const mine = row.person === ctx.caller.user;
-  if (mine || row.seen === 1) {
-    if (mine || row.state === 'done' || row.state === 'claimed' || row.state === 'in_progress' || !row.m_state) return { row, note: row.last_note ?? null, mine, private: false };
-  } else if (row.state === 'done' || row.state === 'claimed' || row.state === 'in_progress') {
-    return { row: { ...row, topic: null }, note: null, mine: false, private: true };
-  }
-  if (!row.m_state) return null;
-  // The caller's own record, after someone else touched the item. A 'done' that no longer holds was reopened.
-  const state = row.m_state === 'done' ? 'reopened' : row.m_state;
-  return { row: { ...row, state, holder_agent: row.m_agent ?? null, holder_key: null, topic: row.m_topic ?? null, expires_at: row.m_updated_at!, updated_at: row.m_updated_at! }, note: row.m_note ?? null, mine: true, private: false };
-}
 
 async function getItem(ctx: HubContext, target: string): Promise<ItemRow | null> {
   return ctx.env.DB.prepare(`SELECT ${itemColumns(ctx, '?2')} FROM claims c ${itemJoin(ctx, '?2')} WHERE c.target = ?1`)

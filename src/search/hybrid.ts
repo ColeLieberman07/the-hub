@@ -1,4 +1,4 @@
-import { seenByTopic } from '../core/team';
+import { seenByTopic } from '../core/visibility';
 import type { Env } from '../env';
 import { KeywordIndex } from './keyword';
 import type { RankedHit, SearchHit, SearchQuery } from './types';

@@ -1,7 +1,8 @@
 import type { HubContext } from '../env';
-import { itemColumns, itemJoin, openClaimsStatement, stateOf, viewOf, type ClaimRow, type ItemRow, type OpenClaimRow, type TargetState } from './actions';
+import { itemColumns, itemJoin, openClaimsStatement, stateOf, type ClaimRow, type ItemRow, type OpenClaimRow, type TargetState } from './actions';
 import { andVisible, memoryColumns, meParam, toView, type MemoryRow, type MemoryView } from './memory';
-import { agentName, seen, seenByTopic, seenEvent } from './team';
+import { agentName } from './team';
+import { seen, seenByTopic, seenEvent, viewOf } from './visibility';
 import { clip, iso, normalizeTopic, relative } from './util';
 
 const DAY = 86_400_000;

@@ -1,5 +1,5 @@
 import type { HubContext } from '../env';
-import { personOf, seen, topicOf } from './team';
+import { personOf, seen, topicOf } from './visibility';
 import { normalizeTopic, token } from './util';
 
 /**

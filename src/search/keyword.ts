@@ -1,4 +1,4 @@
-import { seenByTopic } from '../core/team';
+import { seenByTopic } from '../core/visibility';
 import type { SearchHit, SearchIndex, SearchQuery } from './types';
 
 const STOPWORDS = new Set(

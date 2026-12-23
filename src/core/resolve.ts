@@ -14,7 +14,7 @@
 
 import type { HubContext } from '../env';
 import { normalizeContact } from './ledger';
-import { seen, seenEvent } from './team';
+import { seen, seenEvent } from './visibility';
 
 export const ENTITY_KINDS = ['organization', 'person', 'product', 'place', 'other'] as const;
 export type EntityKind = (typeof ENTITY_KINDS)[number];

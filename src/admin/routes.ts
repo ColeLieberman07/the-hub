@@ -8,7 +8,8 @@ import { actionColumns, check, deleteAction, forceRelease, openClaims, reopen, t
 import { HubError } from '../core/errors';
 import { DUPLICATE } from '../core/ledger';
 import { andVisible, forget, memoryChain, memoryColumns, meParam, reindexAll, toView, type MemoryRow } from '../core/memory';
-import { agentName, personOf, seenEvent } from '../core/team';
+import { agentName } from '../core/team';
+import { personOf, seenEvent } from '../core/visibility';
 import { assertTarget } from '../core/targets';
 import { ENTITY_KINDS, listAliases, type EntityKind } from '../core/resolve';
 import { bumpRev, iso } from '../core/util';
