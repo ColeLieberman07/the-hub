@@ -20,6 +20,8 @@ export interface EventRow {
   outcome: string;
   /** JSON object. */
   payload: string;
+  /** The mirrored row (an actions id or memory id), if a trigger wrote this. */
+  source_id: string | null;
 }
 
 export interface NewEvent {
@@ -30,7 +32,7 @@ export interface NewEvent {
   payload?: Record<string, unknown>;
 }
 
-export const EVENT_COLUMNS = 'id, schema_version, kind, at, person, agent, subject, topic, outcome, payload';
+export const EVENT_COLUMNS = 'id, schema_version, kind, at, person, agent, subject, topic, outcome, payload, source_id';
 
 /**
  * FROM source in envelope shape. Before migration 0010 only item events exist, projected
@@ -41,7 +43,7 @@ export function eventsFrom(ctx: HubContext): string {
   return `(SELECT id, ${SCHEMA_VERSION} AS schema_version, 'item' AS kind, created_at AS at, ${ctx.team ? 'user_id' : `'owner'`} AS person,
       agent, target AS subject, topic, status AS outcome,
       json_object('note', note, 'url', url, 'step', step, 'receipt', receipt, 'block_reason', block_reason,
-                  'blocked_by', blocked_by_agent, 'expires_at', claim_expires_at) AS payload
+                  'blocked_by', blocked_by_agent, 'expires_at', claim_expires_at) AS payload, CAST(id AS TEXT) AS source_id
     FROM actions)`;
 }
 

@@ -21,7 +21,10 @@ summaryAdmin.get('/summary', async (c) => {
   const week = c.req.query('week');
   const at = week === undefined ? ctx.now : Date.parse(week);
   if (Number.isNaN(at)) throw new HubError('validation_error', 'week must be a date in the week you want, like 2027-03-01.', { field: 'week' });
-  return c.json({ ok: true, ...(await weeklySummary(ctx, at)) });
+  const raw = c.req.query('offset');
+  const offset = raw === undefined ? undefined : Number(raw);
+  if (offset !== undefined && !(Number.isInteger(offset) && Math.abs(offset) <= 840)) throw new HubError('validation_error', 'offset is minutes east of UTC, -840..840.', { field: 'offset' });
+  return c.json({ ok: true, ...(await weeklySummary(ctx, at, offset)) });
 });
 
 async function settings(ctx: HubContext) {

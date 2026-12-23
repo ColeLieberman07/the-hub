@@ -66,7 +66,7 @@ export function useHub(api: Api, onUnauthorized: () => void) {
       setAgentColors(pulse.agents);
       setPeople(pulse.people ?? []);
       setAgents(pulse.agents);
-      setViewer((v) => (v && v.me === pulse.me && v.owner === pulse.owner && v.team === pulse.team ? v : { me: pulse.me, owner: pulse.owner, team: pulse.team }));
+      setViewer((v) => (v && v.me === pulse.me && v.owner === pulse.owner && v.team === pulse.team && v.events === pulse.events ? v : { me: pulse.me, owner: pulse.owner, team: pulse.team, events: pulse.events }));
       if (pulse.rev !== rev.current) await loadSnapshot();
       setLive('live');
       setError(null);

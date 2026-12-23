@@ -97,7 +97,7 @@ export async function acceptInvite(env: Env, token: string, now: number, input: 
     throw new HubError('conflict', `The handle "${user}" is taken.`, { field: 'handle', hint: 'Pick another one; the invite still works.' });
   }
   const { events } = await readSchema(db);
-  await recordEvent({ env, now, events, caller: { user, agent: 'dashboard' } }, { kind: 'team', outcome: invite.for_user ? 'new_login_key' : 'joined', subject: user });
+  await recordEvent({ env, now, events, caller: { user, agent: `${user}/dashboard` } }, { kind: 'team', outcome: invite.for_user ? 'new_login_key' : 'joined', subject: user });
   return { user, key };
 }
 

@@ -72,6 +72,7 @@ export const redactEvent = (e: Pick<EventRow, 'id' | 'schema_version' | 'at' | '
   topic: null,
   outcome: '',
   payload: '{}',
+  source_id: null,
 });
 
 /**

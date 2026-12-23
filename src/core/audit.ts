@@ -40,6 +40,8 @@ export interface AuditEntry {
   payload: Record<string, unknown>;
   /** A teammate's private event: only that they did something, and when. */
   redacted: boolean;
+  /** The action or memory it mirrors, when there is one. */
+  source_id: string | null;
 }
 
 function parse(json: string): Record<string, unknown> {
@@ -73,6 +75,7 @@ function toEntry(ctx: HubContext, row: EventRow, redacted: boolean): AuditEntry 
     receipt: meta.receipt?.(payload) ?? null,
     payload,
     redacted,
+    source_id: e.source_id,
   };
 }
 

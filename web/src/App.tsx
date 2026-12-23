@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ActivityFeed } from './components/ActivityFeed';
 import { AgentsView } from './components/AgentsView';
+import { AuditView } from './components/AuditView';
 import { ConnectionsView } from './components/ConnectionsView';
 import { ClaimsPanel } from './components/ClaimsPanel';
 import { Drawer } from './components/Drawer';
@@ -9,6 +10,7 @@ import { Join } from './components/Join';
 import { Login } from './components/Login';
 import { MemoryPanel } from './components/MemoryPanel';
 import { Stats } from './components/Stats';
+import { SummaryCard } from './components/SummaryCard';
 import { TeamView } from './components/TeamView';
 import { TopBar } from './components/TopBar';
 import { Select } from './components/ui';
@@ -47,15 +49,16 @@ function useDebounced<T>(value: T, ms: number): T {
   return v;
 }
 
-type Tab = 'overview' | 'agents' | 'team' | 'connections';
+type Tab = 'overview' | 'audit' | 'agents' | 'team' | 'connections';
 const TABS: Array<{ id: Tab; label: string; about: string }> = [
   { id: 'overview', label: 'Overview', about: 'What your agents know, and what they’ve done, in one place.' },
+  { id: 'audit', label: 'Audit', about: 'Every change on this hub: who, what and when. Filter it or take it with you.' },
   { id: 'agents', label: 'Agents', about: 'Every platform you’ve connected to the hub, with its key and what it has contributed.' },
   { id: 'team', label: 'Team', about: 'Who is on this hub, and which of your topics they can see.' },
   { id: 'connections', label: 'Connections', about: 'Email accounts the hub reads (read-only) for application updates, deadlines, bookings and receipts.' },
 ];
-/** Team needs migration 0009; email belongs to the owner. */
-const tabsFor = (v: Viewer | null) => TABS.filter((t) => (t.id === 'team' ? v?.team : t.id === 'connections' ? v?.owner : true));
+/** Team needs migration 0009, audit 0010; email belongs to the owner. */
+const tabsFor = (v: Viewer | null) => TABS.filter((t) => (t.id === 'team' ? v?.team : t.id === 'audit' ? v?.events : t.id === 'connections' ? v?.owner : true));
 const tabFromHash = (): Tab => (TABS.some((t) => `#${t.id}` === location.hash) ? (location.hash.slice(1) as Tab) : 'overview');
 
 function useTab(): [Tab, (t: Tab) => void] {
@@ -92,7 +95,7 @@ function Dashboard({ api, onLogout, theme, onTheme }: { api: Api; onLogout: (exp
   const onUnauthorized = useCallback(() => onLogout(true), [onLogout]);
   const { snapshot, agents, viewer: who, live, error, fresh, refresh } = useHub(api, onUnauthorized);
   // Until the first pulse: assume the least.
-  const viewer: Viewer = who ?? { me: '', owner: false, team: false };
+  const viewer: Viewer = who ?? { me: '', owner: false, team: false, events: false };
   const [q, setQ] = useState('');
   const [agent, setAgent] = useState('');
   const [topic, setTopic] = useState('');
@@ -149,11 +152,11 @@ function Dashboard({ api, onLogout, theme, onTheme }: { api: Api; onLogout: (exp
 
   const view = useMemo(() => {
     if (!snapshot) return null;
-    const actions = snapshot.actions.filter(
-      (a) =>
-        (!agent || a.agent === agent) &&
-        (!status || a.status === status) &&
-        (!needle || a.target.includes(needle) || (a.note ?? '').toLowerCase().includes(needle) || agentLabel(a.agent).toLowerCase().includes(needle)),
+    const events = snapshot.events.filter(
+      (e) =>
+        (!agent || e.agent === agent) &&
+        (!status || e.outcome === status) &&
+        (!needle || (e.subject ?? '').includes(needle) || (e.detail ?? '').toLowerCase().includes(needle) || agentLabel(e.agent).toLowerCase().includes(needle)),
     );
     const memories = snapshot.memories.filter(
       (m) =>
@@ -168,12 +171,12 @@ function Dashboard({ api, onLogout, theme, onTheme }: { api: Api; onLogout: (exp
       const m = snapshot.memories.find((x) => x.id === id);
       return m && !m.fact.toLowerCase().includes(needle);
     }));
-    return { actions, memories, claims, topics, meaningOnly };
+    return { events, memories, claims, topics, meaningOnly };
   }, [snapshot, agent, status, topic, needle, showHistory, meaning]);
 
   const loading = !snapshot;
   // Teammates' agents appear only through what they shared, so take those from the data.
-  const seenAgents = new Set([...agents.map((a) => a.agent), ...(snapshot?.actions ?? []).map((a) => a.agent), ...(snapshot?.memories ?? []).map((m) => m.source_agent)]);
+  const seenAgents = new Set([...agents.map((a) => a.agent), ...(snapshot?.events ?? []).map((e) => e.agent), ...(snapshot?.memories ?? []).map((m) => m.source_agent)]);
   const agentOptions = sortAgents([...seenAgents].filter((a) => a !== 'dashboard' && !a.endsWith('/dashboard')).map((agent) => ({ agent }))).map((a) => ({ value: a.agent, label: agentLabel(a.agent) }));
 
   return (
@@ -191,7 +194,9 @@ function Dashboard({ api, onLogout, theme, onTheme }: { api: Api; onLogout: (exp
 
         <Tabs tabs={tabs} tab={tab} onTab={setTab} />
 
-        {tab === 'agents' ? (
+        {tab === 'audit' ? (
+          <AuditView api={api} viewer={viewer} notify={notify} rev={snapshot?.rev ?? 0} agents={agentOptions} onSelect={setSelection} />
+        ) : tab === 'agents' ? (
           <AgentsView api={api} notify={notify} rev={snapshot?.rev ?? 0} />
         ) : tab === 'team' ? (
           <TeamView api={api} notify={notify} rev={snapshot?.rev ?? 0} />
@@ -234,9 +239,11 @@ function Dashboard({ api, onLogout, theme, onTheme }: { api: Api; onLogout: (exp
           )}
         </div>
 
+        {viewer.events && <SummaryCard api={api} owner={viewer.owner} notify={notify} rev={snapshot?.rev ?? 0} />}
+
         <div class="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div class="lg:col-span-7">
-            <ActivityFeed actions={view?.actions ?? []} loading={loading} fresh={fresh.actions} filtered={filtered} selected={selection} onSelect={setSelection} />
+            <ActivityFeed events={view?.events ?? []} loading={loading} fresh={fresh.actions} filtered={filtered} selected={selection} onSelect={setSelection} />
           </div>
           <div class="flex flex-col gap-6 lg:col-span-5 lg:max-h-[calc(100dvh-280px)] lg:min-h-[560px]">
             <ClaimsPanel claims={view?.claims ?? []} loading={loading} onSelect={setSelection} />

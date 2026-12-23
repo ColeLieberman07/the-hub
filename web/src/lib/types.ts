@@ -67,6 +67,41 @@ export interface Snapshot {
   actions: Action[];
   memories: Memory[];
   claims: OpenClaim[];
+  /** The activity feed: every kind of event the viewer may read. */
+  events: HubEvent[];
+}
+
+/** The hub's one event shape (src/core/audit.ts). */
+export interface HubEvent {
+  id: number;
+  at: string;
+  kind: string;
+  label: string;
+  category: string;
+  person: string;
+  agent: string;
+  subject: string | null;
+  topic: string | null;
+  outcome: string;
+  detail: string | null;
+  receipt: string | null;
+  payload: Record<string, unknown>;
+  redacted: boolean;
+  source_id: string | null;
+}
+
+export interface WeeklySummary {
+  from: string;
+  to: string;
+  events: number;
+  truncated: boolean;
+  sections: Array<{ id: string; title: string; rows: Array<{ label: string; value?: number; note?: string }> }>;
+}
+
+export interface HubSettings {
+  summary: { week_start: number; utc_offset_minutes: number; sections: string[] | null };
+  sections: Array<{ id: string; title: string }>;
+  connectors: Array<{ name: string; label: string; enabled: boolean }>;
 }
 
 /** Who is signed in. `team`: the database has team mode. */
@@ -74,6 +109,8 @@ export interface Viewer {
   me: string;
   owner: boolean;
   team: boolean;
+  /** The database has the event log (audit and weekly summary). */
+  events: boolean;
 }
 
 export interface Pulse extends Viewer {

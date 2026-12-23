@@ -31,7 +31,8 @@ const list = (events: AuditEntry[]): SummaryRow[] => events.slice(0, 15).map((e)
 
 export const summarySections: SummarySection[] = [
   { id: 'totals', title: 'Activity', build: (es) => count(es, (e) => `${e.label}: ${e.outcome}`) },
-  { id: 'people', title: 'By agent', build: (es) => count(es, (e) => (e.agent.includes('/') || e.person === 'owner' ? e.agent : `${e.person}/${e.agent}`)) },
+  // Clicks in the dashboard are a person's, not an agent's.
+  { id: 'people', title: 'By agent', build: (es) => count(es.filter((e) => !e.agent.endsWith('dashboard')), (e) => (e.agent.includes('/') || e.person === 'owner' ? e.agent : `${e.person}/${e.agent}`)) },
   { id: 'done', title: 'Finished', build: (es) => list(items(es, 'done')) },
   { id: 'duplicates', title: 'Duplicates blocked', build: (es) => list(items(es, 'refused').filter(duplicate)) },
   { id: 'failed', title: 'Failed', build: (es) => list(items(es, 'failed')) },
@@ -63,8 +64,10 @@ export function weekOf(at: number, o: Pick<SummaryOptions, 'week_start' | 'utc_o
 
 const MAX_EVENTS = 5000;
 
-export async function weeklySummary(ctx: HubContext, at = ctx.now) {
+/** `offset`: the viewer's own minutes east of UTC; without it the stored setting applies. */
+export async function weeklySummary(ctx: HubContext, at = ctx.now, offset?: number) {
   const options = await summaryOptions(ctx);
+  if (offset !== undefined) options.utc_offset_minutes = offset;
   const { from, to } = weekOf(at, options);
   const events: AuditEntry[] = [];
   let before: number | null = null;

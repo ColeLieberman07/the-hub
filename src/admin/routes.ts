@@ -81,7 +81,7 @@ admin.get('/pulse', async (c) => {
     agentsWithSeen(ctx),
     ctx.team ? env.DB.prepare(`SELECT id, name FROM users`).all<{ id: string; name: string }>().then((r) => r.results) : [],
   ]);
-  return c.json({ ok: true, rev: rev ?? 0, now: iso(Date.now()), agents, me: ctx.caller.user, owner: ctx.caller.owner, team: ctx.team, people });
+  return c.json({ ok: true, rev: rev ?? 0, now: iso(Date.now()), agents, me: ctx.caller.user, owner: ctx.caller.owner, team: ctx.team, events: ctx.events, people });
 });
 
 admin.get('/snapshot', async (c) => {

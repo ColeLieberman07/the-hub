@@ -42,7 +42,7 @@ auditAdmin.get('/', async (c) => {
   const q = c.req.query();
   const asked = q.limit === undefined ? 50 : Number(q.limit);
   if (!Number.isInteger(asked) || asked < 1) throw new HubError('validation_error', `limit must be 1-${MAX_PAGE}.`, { field: 'limit' });
-  return c.json({ ok: true, ...(await listEntries(c.get('ctx'), filterFrom(q, Math.min(asked, MAX_PAGE)))) });
+  return c.json({ ok: true, formats: exportFormats.map((f) => f.id), ...(await listEntries(c.get('ctx'), filterFrom(q, Math.min(asked, MAX_PAGE)))) });
 });
 
 auditAdmin.get('/export', async (c) => {

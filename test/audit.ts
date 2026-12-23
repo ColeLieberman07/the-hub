@@ -144,6 +144,8 @@ section('Weekly summary');
   ok('finished work with its receipts', of(await summaryFor(sam.login), 'done').some((r) => r.note === 'canary-sam-receipt'));
   ok('only what the viewer may read', !/canary-sam|canary-private/.test(JSON.stringify(mine)) && !/canary/i.test(JSON.stringify(await summaryFor(kim.login))));
   ok('blocked duplicates are listed', of(mine, 'duplicates').length > 0, of(mine, 'duplicates'));
+  const toronto = await summaryFor(OWNER, '2027-03-10T12:00:00Z&offset=-300');
+  ok('the viewer’s midnight', toronto.from === '2027-03-08T05:00:00.000Z' && (await dash(OWNER, '/summary?offset=9999')).status === 400, toronto.from);
   ok('another week is empty', (await summaryFor(OWNER, '2000-01-05')).events === 0);
   ok('members can’t change settings', (await dash(sam.login, '/settings', 'PUT', { summary: { week_start: 0 } })).status === 403);
   for (const summary of [{ week_start: 7 }, { utc_offset_minutes: 1.5 }, { sections: ['nope'] }]) ok(`${JSON.stringify(summary)} → 400`, (await admin('/settings', 'PUT', { summary })).status === 400);

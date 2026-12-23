@@ -1,4 +1,4 @@
-import type { EmailState, EmailSync, ManagedAgent, MemoryDetail, NewKey, Pulse, Snapshot, TargetDetail, TeamState } from './types';
+import type { EmailState, EmailSync, HubEvent, HubSettings, ManagedAgent, MemoryDetail, NewKey, Pulse, Snapshot, TargetDetail, TeamState, WeeklySummary } from './types';
 
 export class ApiError extends Error {
   constructor(
@@ -39,6 +39,16 @@ export function createApi(key: string) {
   const enc = encodeURIComponent;
   return {
     pulse: () => request<Pulse>('/pulse'),
+    audit: (filter: Record<string, string>) => request<{ entries: HubEvent[]; next_before: number | null; formats: string[] }>(`/audit?${new URLSearchParams(filter)}`),
+    /** A file, so it can't go through `request`; the key stays in the header, never the URL. */
+    auditExport: async (format: string, filter: Record<string, string>) => {
+      const res = await fetch(`/api/admin/audit/export?${new URLSearchParams({ ...filter, format })}`, { headers: { authorization: `Bearer ${key}` } });
+      if (!res.ok) throw new ApiError(res.status, 'http_error', `Export failed (${res.status})`);
+      return { file: await res.blob(), truncated: res.headers.has('x-hub-truncated-before') };
+    },
+    summary: (week?: string) => request<WeeklySummary>(`/summary?offset=${-new Date().getTimezoneOffset()}${week ? `&week=${enc(week)}` : ''}`),
+    settings: () => request<HubSettings>('/settings'),
+    saveSettings: (body: { summary?: Partial<HubSettings['summary']>; connectors?: Record<string, boolean> }) => request<HubSettings>('/settings', { method: 'PUT', body: JSON.stringify(body) }),
     snapshot: (dayStart: number) => request<Snapshot>(`/snapshot?day_start=${dayStart}`),
     target: (target: string) => request<TargetDetail>(`/target/${enc(target)}`),
     memory: (id: string) => request<MemoryDetail>(`/memory/${enc(id)}`),
