@@ -48,7 +48,7 @@ async function reach(ctx: HubContext, hook: 'lookup' | 'writeBack', target: stri
   const wanted: Connector[] = [];
   for (const c of connectors) if (c[hook] && c.matches(target) && (await connectorEnabled(ctx, c.name))) wanted.push(c);
   if (!wanted.length) return null;
-  const view = await ownerView(ctx, target, topic);
+  const view = await ownerView(ctx, ctx.caller.user, target, topic);
   return view.visible ? { wanted, topic: view.topic } : null;
 }
 

@@ -75,17 +75,33 @@ export const redactEvent = (e: Pick<EventRow, 'id' | 'schema_version' | 'at' | '
   source_id: null,
 });
 
+export interface OwnerQuestion {
+  /** Whose work it is: not necessarily who is asking (a write can happen long after). */
+  person: string;
+  target: string;
+  topic?: string | null;
+}
+
+export interface OwnerAnswer {
+  visible: boolean;
+  topic: string | null;
+}
+
 /**
- * May the hub owner see the caller's work on this item, and under which topic is it?
+ * May the hub owner see this person's work on an item, and under which topic is it?
  * Asked before anything about it leaves through something the owner controls.
+ * All questions go to the database as one batch.
  */
-export async function ownerView(ctx: HubContext, target: string, topic?: string | null): Promise<{ visible: boolean; topic: string | null }> {
-  if (!ctx.team) return { visible: true, topic: topic ?? null };
+export async function ownerViews(ctx: Pick<HubContext, 'env' | 'team'>, questions: OwnerQuestion[]): Promise<OwnerAnswer[]> {
+  if (!ctx.team || !questions.length) return questions.map((q) => ({ visible: true, topic: q.topic ?? null }));
   const filed = `COALESCE(?3, ${topicOf('?2', '?4')})`;
-  const row = await ctx.env.DB.prepare(`SELECT ${visibleRecord('?1', { person: '?2', topic: filed, item: '?4' })} AS visible, ${filed} AS topic`)
-    .bind(OWNER, ctx.caller.user, topic ?? null, target)
-    .first<{ visible: number; topic: string | null }>();
-  return { visible: row?.visible === 1, topic: row?.topic ?? null };
+  const sql = `SELECT ${visibleRecord('?1', { person: '?2', topic: filed, item: '?4' })} AS visible, ${filed} AS topic`;
+  const results = await ctx.env.DB.batch<{ visible: number; topic: string | null }>(questions.map((q) => ctx.env.DB.prepare(sql).bind(OWNER, q.person, q.topic ?? null, q.target)));
+  return results.map((r) => ({ visible: r.results[0]?.visible === 1, topic: r.results[0]?.topic ?? null }));
+}
+
+export async function ownerView(ctx: Pick<HubContext, 'env' | 'team'>, person: string, target: string, topic?: string | null): Promise<OwnerAnswer> {
+  return (await ownerViews(ctx, [{ person, target, topic }]))[0]!;
 }
 
 type ClaimState = ClaimRow['state'];
