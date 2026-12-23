@@ -36,4 +36,4 @@ export interface Connector {
 - **No retries or queue.** A failed write-back stays failed; it shows in the audit.
 - **No exactly-once across crashes.** If the Worker stops between `done` and the write-back, it is lost. Use `target` plus `step` as your idempotency key.
 - **A timeout doesn't cancel the request** already sent. Pass your own `AbortSignal` to `fetch`.
-- **Request limits.** Each call spends Worker subrequests; `log_many` can finish 50 items at once. Stay well under the free plan's 50 per request, or batch.
+- **Request limits.** The hub spends a fixed number of D1 queries per request, however many items `log_many` finishes. Your calls spend Worker subrequests: stay well under the free plan's 50 per request, or queue.

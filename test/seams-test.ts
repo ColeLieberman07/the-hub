@@ -80,6 +80,23 @@ section('The connector is told the contact');
   await rest('log', C, { target: t, status: 'done', contact: 'mail@example.com' });
   await settled(async () => (await callsFor(t)).length === 2);
   ok('lowercased, on lookup and write-back', (await calls()).filter((c) => c.target === t).every((c) => c.contact === 'mail@example.com'), await calls());
+  const later = 'email:crm-on:mail-later';
+  await rest('claim', C, { target: later, contact: 'later@example.com' });
+  await rest('log', C, { target: later, status: 'done' });
+  await settled(async () => (await callsFor(later)).length === 2);
+  ok('a done logged without it gets it from the claim', (await calls()).find((c) => c.target === later && c.hook === 'writeBack')?.contact === 'later@example.com', await calls());
+}
+
+section('50 dones in one call stay within D1’s 50 queries a request');
+{
+  const items = Array.from({ length: 50 }, (_, i) => ({ target: `email:crm-on:bulk-${i}`, status: 'done' }));
+  const wrote = async () => (await calls()).filter((c) => c.hook === 'writeBack' && c.target.startsWith('email:crm-on:bulk-')).length;
+  await call('/api/test/queries', null);
+  const r = await rest('log_many', C, { items });
+  ok('all written back', r.body.result?.logged === 50 && (await settled(async () => (await wrote()) === 50)), await wrote());
+  await pause();
+  const n = (await call('/api/test/queries', null)).body.queries as number;
+  ok(`${n} queries`, n <= 20, n);
 }
 
 section('An outside failure never stops the work');

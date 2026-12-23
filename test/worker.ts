@@ -7,12 +7,30 @@
 // 2. POST /test/sql: a list of [sql, ...params] as one real D1 batch.
 // 3. With FAKE_VECTORS set, a stand-in for Workers AI and Vectorize that knows nothing about
 //    people or privacy, like the real ones.
+//    GET /api/test/queries: D1 queries made since the last call.
 // 4. With SEAMS set, one of everything that can be added to the hub (seams.ts).
 import hub from '../src/index';
 import type { Env } from '../src/env';
 import { addSeams, connectorCalls } from './seams';
 
 const arrived = new Map<string, number>();
+
+/** D1 queries since the last GET /api/test/queries. D1 counts a batch as one. */
+let queries = 0;
+
+function counted(db: D1Database): D1Database {
+  const real = new WeakMap<object, D1PreparedStatement>();
+  const wrap = (stmt: D1PreparedStatement): D1PreparedStatement => {
+    const run = (method: 'first' | 'all' | 'run' | 'raw') => (...args: unknown[]) => (queries++, (stmt[method] as (...a: unknown[]) => unknown).apply(stmt, args));
+    const out = { bind: (...args: unknown[]) => wrap(stmt.bind(...args)), first: run('first'), all: run('all'), run: run('run'), raw: run('raw') } as unknown as D1PreparedStatement;
+    real.set(out, stmt);
+    return out;
+  };
+  return {
+    prepare: (sql: string) => wrap(db.prepare(sql)),
+    batch: (stmts: D1PreparedStatement[]) => (queries++, db.batch(stmts.map((s) => real.get(s)!))),
+  } as unknown as D1Database;
+}
 
 function gated(db: D1Database, id: string, n: number, at: number): D1Database {
   let batches = 0;
@@ -68,8 +86,14 @@ export default {
         return Response.json({ ok: false, error: String(e) }, { status: 500 });
       }
     }
+    if (new URL(req.url).pathname === '/api/test/queries') {
+      const n = queries;
+      queries = 0;
+      return Response.json({ queries: n });
+    }
     if (env.FAKE_VECTORS) env = { ...env, ...fakes } as unknown as Env;
     const gate = req.headers.get('x-test-gate')?.split('/');
-    return hub.fetch(req, gate ? { ...env, DB: gated(env.DB, gate[0]!, Number(gate[1]), Number(gate[2] ?? 2)) } : env, ctx);
+    const db = gate ? gated(env.DB, gate[0]!, Number(gate[1]), Number(gate[2] ?? 2)) : env.DB;
+    return hub.fetch(req, { ...env, DB: env.SEAMS ? counted(db) : db }, ctx);
   },
 };

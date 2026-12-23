@@ -55,14 +55,22 @@ export type EventActor = Pick<HubContext, 'env' | 'now' | 'events'> & { caller: 
  * failure is logged and never undoes or fails what already happened. No-op before 0010.
  */
 export async function recordEvent(ctx: EventActor, e: NewEvent): Promise<void> {
-  if (!ctx.events) return;
+  await recordEvents(ctx, [e]);
+}
+
+/** The statement for one event, to put in a batch with the change it records. */
+export function eventStatement(ctx: EventActor, e: NewEvent): D1PreparedStatement {
+  return ctx.env.DB.prepare(
+    `INSERT INTO events (schema_version, kind, at, person, agent, subject, topic, outcome, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
+  ).bind(SCHEMA_VERSION, e.kind, ctx.now, ctx.caller.user, ctx.caller.agent, e.subject ?? null, e.topic ?? null, e.outcome, JSON.stringify(e.payload ?? {}));
+}
+
+/** Several events in one query. */
+export async function recordEvents(ctx: EventActor, events: NewEvent[]): Promise<void> {
+  if (!ctx.events || !events.length) return;
   try {
-    await ctx.env.DB.prepare(
-      `INSERT INTO events (schema_version, kind, at, person, agent, subject, topic, outcome, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
-    )
-      .bind(SCHEMA_VERSION, e.kind, ctx.now, ctx.caller.user, ctx.caller.agent, e.subject ?? null, e.topic ?? null, e.outcome, JSON.stringify(e.payload ?? {}))
-      .run();
+    await ctx.env.DB.batch(events.map((e) => eventStatement(ctx, e)));
   } catch (err) {
-    console.error(JSON.stringify({ level: 'error', msg: 'event not recorded', kind: e.kind, outcome: e.outcome, error: String(err) }));
+    console.error(JSON.stringify({ level: 'error', msg: 'event not recorded', kind: events[0]!.kind, outcome: events[0]!.outcome, error: String(err) }));
   }
 }

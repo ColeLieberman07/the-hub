@@ -463,7 +463,7 @@ export async function log(ctx: HubContext, input: LogInput): Promise<LogResult> 
   const results = await ctx.env.DB.batch([...plan.stmts, bumpRev(ctx.env.DB)]);
   const out = plan.finish(results.slice(0, plan.stmts.length));
   if (out instanceof HubError) throw out;
-  if (isNewDone(out)) writeBackAfterDone(ctx, input);
+  if (isNewDone(out)) writeBackAfterDone(ctx, [input]);
   return out;
 }
 
@@ -484,11 +484,14 @@ export async function logMany(ctx: HubContext, inputs: LogInput[]): Promise<LogM
   const stmts = plans.flatMap((p) => p.stmts);
   const results = await ctx.env.DB.batch([...stmts, bumpRev(ctx.env.DB)]);
   let i = 0;
-  return plans.map((p, n) => {
+  const done: LogInput[] = [];
+  const out = plans.map((p, n): LogManyItem => {
     const out = p.finish(results.slice(i, (i += p.stmts.length)));
-    if (!(out instanceof HubError) && isNewDone(out)) writeBackAfterDone(ctx, inputs[n]!);
+    if (!(out instanceof HubError) && isNewDone(out)) done.push(inputs[n]!);
     return out instanceof HubError ? { ok: false, target: inputs[n]!.target, status: inputs[n]!.status, error: out.toBody() } : { ok: true, result: out };
   });
+  writeBackAfterDone(ctx, done);
+  return out;
 }
 
 /** The item before the write. */
